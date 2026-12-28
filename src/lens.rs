@@ -188,8 +188,8 @@ struct Piece {
     /// The display pixels it was last seen over, and when it last moved.
     seen: Cell<Option<[i32; 4]>>,
     changed: Cell<Instant>,
-    /// It has had a picture: the flat copy under it is gone.
-    drawn: Cell<bool>,
+    /// The display its picture came from, once the flat copy under it is gone.
+    drawn: Cell<Option<RECT>>,
     /// Not to show (its panel has no glass of its own for now).
     hidden: Cell<bool>,
     /// Light or dark by itself, whatever the dock is (a capsule on the top bar, whose words
@@ -234,8 +234,8 @@ pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisu
     if crate::access::opaque() {
         return;
     }
-    // (In with the glass even if no lens comes: the edge is bent either way.)
-    let rim = rim.filter(|r| host.Children().and_then(|k| k.InsertAbove(r, body)).is_ok());
+    // The host owns the plain bend even if no lens comes. Tag it for show and remove.
+    let rim = rim.filter(|r| r.SetComment(&HSTRING::from(RIM)).and_then(|_| host.Children()?.InsertAbove(r, body)).is_ok());
     if FAILED.get() {
         return;
     }
@@ -257,18 +257,15 @@ pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisu
         sprite.SetSize(crate::gfx::v2(2.0 * m, 2.0 * m))?;
         sprite.SetOffset(crate::gfx::v3(-m, -m, 0.0))?;
         sprite.SetIsVisible(false)?;
-        match &rim {
-            Some(rim) => host.Children()?.InsertAbove(&sprite, rim)?,
-            None => host.Children()?.InsertAbove(&sprite, body)?,
-        }
         // (A capsule on the top bar stays where it is.)
         let drawn_for = (kind != Kind::Bar).then(|| tie(c, &sprite, rim.as_ref(), host, under)).transpose()?;
+        host.Children()?.InsertAbove(&sprite, rim.as_ref().unwrap_or(body))?;
         Ok(Piece {
             host: host.clone(),
             hwnd: hwnd.0 as isize,
             part: Part::of(hwnd),
             drawn_for,
-            rim,
+            rim: rim.clone(),
             sprite,
             nine,
             surface,
@@ -280,7 +277,7 @@ pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisu
             painted: Cell::new(None),
             seen: Cell::new(None),
             changed: Cell::new(Instant::now()),
-            drawn: Cell::new(false),
+            drawn: Cell::new(None),
             hidden: Cell::new(false),
             light: Cell::new(was.as_ref().and_then(|p| p.light.get())),
             born: Instant::now(),
@@ -295,7 +292,13 @@ pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisu
             PIECES.with(|p| p.borrow_mut().push(Rc::new(piece)));
             crate::liquid::nudge();
         }
-        Err(e) => crate::health::log(&format!("liquid glass: a piece has no lens: {}", e.message())),
+        Err(e) => {
+            if let Some(rim) = rim {
+                let _ = rim.StopAnimation(&HSTRING::from("Opacity"));
+                let _ = rim.SetOpacity(1.0);
+            }
+            crate::health::log(&format!("liquid glass: a piece has no lens: {}", e.message()));
+        }
     }
 }
 
@@ -337,13 +340,61 @@ fn tie(c: &Compositor, sprite: &SpriteVisual, rim: Option<&SpriteVisual>, host: 
     Ok(drawn_for)
 }
 
+const RIM: &str = "Harbor.Lens.Rim";
+
+#[test]
+#[ignore = "Needs interactive Windows composition"]
+fn plain_bend_follows_the_panel_without_graphics() -> Result<()> {
+    use windows::Win32::System::WinRT::*;
+    let _queue = unsafe { CreateDispatcherQueueController(DispatcherQueueOptions {
+        dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
+        threadType: DQTYPE_THREAD_CURRENT,
+        apartmentType: DQTAT_COM_STA,
+    })? };
+    let c = Compositor::new()?;
+    let host = c.CreateContainerVisual()?;
+    let body = c.CreateSpriteVisual()?;
+    host.Children()?.InsertAtTop(&body)?;
+    assert!(crate::liquid::graphics().is_none());
+    for _ in 0..2 {
+        let rim = c.CreateSpriteVisual()?;
+        add(&c, HWND::default(), &host, &body, Some(rim.clone()), Kind::Panel, 8.0, 1.0, &[]);
+        assert_eq!(host.Children()?.Count()?, 2);
+        show(&host, false);
+        assert!(!rim.IsVisible()?);
+        show(&host, true);
+        assert!(rim.IsVisible()?);
+    }
+    forget(&host);
+    assert_eq!(host.Children()?.Count()?, 1);
+    Ok(())
+}
+
+fn plain_rim(host: &ContainerVisual) -> Option<Visual> {
+    let it = host.Children().ok()?.First().ok()?;
+    while it.HasCurrent().ok()? {
+        let child = it.Current().ok()?;
+        if child.Comment().is_ok_and(|name| name == RIM) {
+            return Some(child);
+        }
+        it.MoveNext().ok()?;
+    }
+    None
+}
+
 /// Takes `host`'s lens away, if it has one.
 fn remove(host: &ContainerVisual) -> Option<Rc<Piece>> {
     let piece = PIECES.with(|p| {
         let mut p = p.borrow_mut();
         let i = p.iter().position(|p| p.host == *host)?;
         Some(p.remove(i))
-    })?;
+    });
+    let Some(piece) = piece else {
+        if let Some(rim) = plain_rim(host) {
+            let _ = host.Children().and_then(|k| k.Remove(&rim));
+        }
+        return None;
+    };
     if let Ok(children) = host.Children() {
         let _ = children.Remove(&piece.sprite);
         if let Some(rim) = &piece.rim {
@@ -380,10 +431,12 @@ pub fn show(host: &ContainerVisual, visible: bool) {
     PIECES.with(|p| {
         if let Some(p) = p.borrow().iter().find(|p| p.host == *host) {
             p.hidden.set(!visible);
-            let _ = p.sprite.SetIsVisible(visible && p.drawn.get());
+            let _ = p.sprite.SetIsVisible(visible && p.drawn.get().is_some());
             if let Some(rim) = &p.rim {
                 let _ = rim.SetIsVisible(visible);
             }
+        } else if let Some(rim) = plain_rim(host) {
+            let _ = rim.SetIsVisible(visible);
         }
     });
 }
@@ -394,10 +447,15 @@ pub fn retire(hwnd: HWND) {
     PIECES.with(|p| p.borrow_mut().retain(|p| p.hwnd != hwnd.0 as isize));
 }
 
-/// Throws every lens's picture away, and what the graphics card still holds of the screen: what
-/// they were drawn from is gone, and they must not go on showing it.
-pub fn discard() {
-    PIECES.with(|p| p.borrow().iter().for_each(|p| p.forget()));
+/// Throws away pictures from the lost capture, leaving the other displays' glass alone.
+pub fn discard(monitor: Option<RECT>) {
+    PIECES.with(|p| {
+        for piece in p.borrow().iter() {
+            if monitor.is_none() || piece.drawn.get() == monitor {
+                piece.forget();
+            }
+        }
+    });
     GPU.with(|g| {
         if let Ok(mut g) = g.try_borrow_mut()
             && let Some(g) = g.as_mut()
@@ -448,7 +506,7 @@ pub fn panel_at(hwnd: HWND, rect: [f32; 4]) {
         PIECES.with(|p| {
             for p in p.borrow().iter().filter(|p| p.hwnd == hwnd.0 as isize) {
                 p.changed.set(Instant::now());
-                drawn &= p.drawn.get();
+                drawn &= p.drawn.get().is_some();
             }
         });
         // (A panel just opening gets its first pictures at once.)
@@ -482,7 +540,7 @@ impl Piece {
 
     /// Throws its picture away: it's of something that may be gone.
     fn forget(&self) {
-        if !self.drawn.replace(false) {
+        if self.drawn.take().is_none() {
             return;
         }
         self.unplaced();
@@ -622,7 +680,7 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
             piece.fade_in();
         }
         piece.painted.set(Some((under, look)));
-        piece.drawn.set(true);
+        piece.drawn.set(Some(m));
         piece.due.set(false);
         piece.at_time.set(Instant::now());
         if !piece.hidden.get() {

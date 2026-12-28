@@ -150,7 +150,9 @@ pub fn own_glass(hwnd: HWND, wanted: bool) -> bool {
 /// Whether the docks and pop-ups show in screenshots and recordings (`visible`), or hide from
 /// them so their glass can copy what's right behind them. Also for the open pop-ups.
 fn set_visible(visible: bool) {
-    VISIBLE.with(|v| v.set(visible));
+    if VISIBLE.replace(visible) != visible {
+        crate::topbar::refresh_affinity();
+    }
     let affinity = if visible { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
     AREAS.with(|a| {
         for k in a.borrow().keys() {
@@ -1135,6 +1137,8 @@ impl Liquid {
                 asked: (crate::power::follow(), false),
             }));
             FEEDS.with(|f| f.borrow_mut().push(feed.clone()));
+            // A bar on this display may only now have a feed.
+            crate::topbar::refresh_affinity();
             AREAS.with(|a| {
                 let mut a = a.borrow_mut();
                 a.retain(|k, _| IsWindow(HWND(*k as *mut _)).as_bool());
@@ -1152,8 +1156,7 @@ impl Liquid {
     }
 
     /// Stops copying the screen while nobody sees the glass (the dock tucked away or hidden for
-    /// a full-screen app, and no pop-up showing liquid glass), and starts again for its return.
-    /// The newest frame is kept, so the glass has a picture straight away.
+    /// a full-screen app, and no pop-up or top bar showing liquid glass), and starts again for its return.
     pub fn set_paused(&mut self, paused: bool) {
         if self.feed.try_borrow().map_or(true, |f| f.wall.is_some()) {
             return;
@@ -1197,7 +1200,7 @@ impl Liquid {
         }
         self.drawn.set(None);
         AREAS.with(|a| a.borrow().values().for_each(|a| a.wipe()));
-        crate::lens::discard();
+        crate::lens::discard(self.feed.try_borrow().ok().map(|f| f.monitor));
     }
 
     /// A new frame pool and capture session in place of the paused ones. The old pool is kept
@@ -1536,6 +1539,7 @@ impl Drop for Liquid {
         // (By which feed it is: one that's busy just now must not stay behind.)
         FEEDS.with(|f| f.borrow_mut().retain(|f| !std::rc::Rc::ptr_eq(f, &self.feed)));
         self.forget();
+        crate::topbar::refresh_affinity();
         if FEEDS.with(|f| f.borrow().is_empty()) {
             // Liquid glass is off: the pop-ups go back to Windows' blur, and to screenshots.
             // The graphics device is kept for next time: a graphics driver may hold on to hundreds

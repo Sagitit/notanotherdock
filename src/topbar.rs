@@ -494,7 +494,7 @@ struct Bar {
     marks: ContainerVisual,
     /// Under them: the widgets' capsules of Liquid glass, each with its lens (`lens.rs`).
     under: ContainerVisual,
-    capsules: Vec<(WidgetId, ContainerVisual)>,
+    capsules: Vec<((WidgetId, f32, f32), ContainerVisual)>,
     /// Behind the text: the pill under the mouse or an open menu, and the frost.
     pill: SpriteVisual,
     pill_brush: CompositionColorBrush,
@@ -558,6 +558,27 @@ fn each(f: impl FnMut(&mut Bar)) {
             bars.iter_mut().for_each(f);
         }
     });
+}
+
+/// A bar sliding out still shows its glass until it goes.
+pub fn glass_showing(monitor: RECT) -> bool {
+    [&BARS, &LEAVING].iter().any(|bars| bars.with(|b| {
+        b.try_borrow().map_or(true, |b| b.iter().any(|bar| {
+            bar.monitor == monitor && !bar.capsules.is_empty() && unsafe { IsWindowVisible(bar.hwnd) }.as_bool()
+        }))
+    }))
+}
+
+pub fn refresh_affinity() {
+    for bars in [&BARS, &LEAVING] {
+        bars.with(|b| {
+            if let Ok(b) = b.try_borrow() {
+                for bar in b.iter() {
+                    crate::liquid::own_glass(bar.hwnd, bar.shown.capsules == Some(false));
+                }
+            }
+        });
+    }
 }
 
 /// Where a widget coming to the bar of the screen `mon` is headed (screen pixels): just before
@@ -1006,6 +1027,9 @@ impl Bar {
                 let _ = ShowWindow(self.hwnd, if away.is_invalid() { SW_SHOWNOACTIVATE } else { SW_HIDE });
             }
             crate::widgets::set_bar_shown(self.hwnd.0 as isize, away.is_invalid());
+            if !self.capsules.is_empty() {
+                crate::liquid::nudge();
+            }
         }
         self.away = away;
     }
@@ -1804,8 +1828,9 @@ impl Bar {
     /// ones that have gone.
     fn dress_capsules(&mut self, glass: &[(WidgetId, [f32; 4], f32)]) -> Result<()> {
         let under = self.under.Children()?;
-        self.capsules.retain(|(id, host)| {
-            let stays = glass.iter().any(|g| g.0 == *id);
+        let key = |id, rect| capsule_key(id, rect, self.s);
+        self.capsules.retain(|(old, host)| {
+            let stays = glass.iter().any(|&(id, rect, _)| key(id, rect) == *old);
             if !stays {
                 crate::lens::forget(host);
                 let _ = under.Remove(host);
@@ -1814,15 +1839,16 @@ impl Bar {
         });
         let c = self.gfx.compositor.clone();
         for &(id, rect, whole) in glass {
-            let host = match self.capsules.iter().find(|h| h.0 == id) {
+            let key = key(id, rect);
+            let host = match self.capsules.iter().find(|h| h.0 == key) {
                 Some((_, host)) => host.clone(),
                 None => {
                     let host = c.CreateContainerVisual()?;
                     let body = c.CreateSpriteVisual()?;
                     host.Children()?.InsertAtTop(&body)?;
                     under.InsertAtTop(&host)?;
-                    crate::lens::add(&c, self.hwnd, &host, &body, None, crate::lens::Kind::Bar, rect[3] * 0.5, self.s, &[]);
-                    self.capsules.push((id, host.clone()));
+                    crate::lens::add(&c, self.hwnd, &host, &body, None, crate::lens::Kind::Bar, key.1, key.2, &[]);
+                    self.capsules.push((key, host.clone()));
                     host
                 }
             };
@@ -1834,6 +1860,20 @@ impl Bar {
         }
         Ok(())
     }
+}
+
+/// Placement and width can change in place. The lens is made with its radius and scale.
+fn capsule_key(id: WidgetId, rect: [f32; 4], s: f32) -> (WidgetId, f32, f32) {
+    (id, rect[3] * 0.5, s)
+}
+
+#[test]
+fn a_capsule_keeps_its_lens_only_at_the_same_radius_and_scale() {
+    let key = |rect, s| capsule_key(WidgetId::Weather, rect, s);
+    let first = key([0.0, 0.0, 80.0, 24.0], 1.0);
+    assert_eq!(first, key([5.0, 1.0, 90.0, 24.0], 1.0));
+    assert_ne!(first, key([0.0, 0.0, 80.0, 24.0], 1.01));
+    assert_ne!(first, key([0.0, 0.0, 80.0, 26.0], 1.0));
 }
 
 /// How strong the progressive blur is at `t` of the bar's height: whole at the top, gone at the bottom.

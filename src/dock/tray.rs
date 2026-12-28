@@ -692,7 +692,7 @@ impl Dock {
     }
 
     pub fn sync_liquid(&mut self) {
-        let paused = (self.visibility.stowed || self.visibility.hidden) && !crate::liquid::popups_showing();
+        let paused = (self.visibility.stowed || self.visibility.hidden) && !crate::liquid::popups_showing() && !crate::topbar::glass_showing(self.monitor);
         if let Some(l) = self.visuals.liquid.as_mut() {
             l.set_paused(paused);
         }
