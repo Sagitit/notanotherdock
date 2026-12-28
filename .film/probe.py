@@ -3,6 +3,12 @@ import re, sys, pathlib
 root = pathlib.Path(sys.argv[1]) / "src"
 health = root / "health.rs"
 health.write_text(health.read_text(encoding="utf-8") + '''
+pub fn mark(name: &'static str) {
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("t.log")) {
+        let _ = std::io::Write::write_all(&mut f, format!("{at:.4} {name} 0\\n").as_bytes());
+    }
+}
 pub struct Took(&'static str, std::time::Instant);
 pub fn took(name: &'static str) -> Took { Took(name, std::time::Instant::now()) }
 impl Drop for Took {
@@ -38,3 +44,12 @@ for file, names in PROBES.items():
             found += 1
         print("probe", file, name, found)
     p.write_text(s, encoding="utf-8")
+
+def sub(file, a, b):
+    p = root / file; s = p.read_text(encoding="utf-8")
+    print("edit", file, a[:40], s.count(a))
+    p.write_text(s.replace(a, b), encoding="utf-8")
+sub("quick.rs", "if self.skip_glide() {\n            self.relayout();", "if self.skip_glide() {\n            crate::health::mark(\"mark.skip_glide\");\n            self.relayout();")
+sub("quick.rs", "if c.frames.arrived(hwnd, WM_APP_FRAME, wp.0) {", "crate::health::mark(\"mark.frame_message\");\n                    if c.frames.arrived(hwnd, WM_APP_FRAME, wp.0) {")
+if sys.argv[2:] == ["norim"]:
+    sub("gfx.rs", "crate::lens::add(c, gfx.hwnd, &holder, &body, edge,", "crate::lens::add(c, gfx.hwnd, &holder, &body, { drop(edge); None },")
