@@ -6,7 +6,7 @@ permissions:
   contents: read
 env: { CARGO_TARGET_DIR: 'D:\t', TC: 1.100.1-x86_64-pc-windows-gnu, CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16', PYTHONIOENCODING: utf-8, HARBOR_DIAGNOSTICS_ENDPOINT: 'https://harbor-dock-diagnostics.sagitit.workers.dev/v1/reports' }
 jobs:
-  edit:
+  slider:
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -15,22 +15,23 @@ jobs:
       - name: Build
         run: |
           rustup toolchain install $env:TC --profile minimal
-          foreach ($pair in 'before=89e3624', 'full=a517fbb', 'norim=a517fbb') {
-            $which, $sha = $pair.Split('=')
-            git worktree add -q --force D:\wt $sha
-            if ($LASTEXITCODE) { git -C D:\wt checkout -q -f $sha }
-            python .film/probe.py D:\wt $(if ($which -eq 'norim') { 'norim' })
-            if ($LASTEXITCODE) { exit 1 }
-            Push-Location D:\wt
-            (Get-ChildItem src -Recurse -File) | % { $_.LastWriteTime = Get-Date }
-            cargo "+$env:TC" build --locked --release
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            git checkout -q -- .
-            Pop-Location
-            mkdir D:\run\$which -Force | Out-Null
-            copy D:\t\release\not-another-dock.exe D:\run\$which\dockhunt.exe
-          }
+          git worktree add -q --force D:\wt 1485915
+          Push-Location D:\wt
+          cargo "+$env:TC" build --locked --release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Pop-Location
+          mkdir D:\run\full -Force | Out-Null
+          copy D:\t\release\not-another-dock.exe D:\run\full\dockhunt.exe
       - name: Films
         run: |
-          python -m pip -q install pillow psutil
-          python .film\edit.py
+          python -m pip -q install pillow
+          python .film\jump.py
+      - name: Test
+        if: always()
+        run: |
+          Get-Process dockhunt -ErrorAction SilentlyContinue | Stop-Process -Force
+          Remove-Item -Recurse -Force "$env:APPDATA\HarborDock" -ErrorAction SilentlyContinue
+          cd D:\wt
+          cargo "+$env:TC" test --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo "+$env:TC" test --locked -- --ignored --test-threads=1 glass_sliders glass_keeps_no_old_copy windows_takes_the_bent_glass
