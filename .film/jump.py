@@ -22,9 +22,9 @@ def look(name, t0, fr, wall):
     sheet = Image.new("RGB", (cols * (w + 6), ((len(keep) + cols - 1) // cols) * (h + 6)), (255, 0, 255))
     for i, (_, f) in enumerate(keep): sheet.paste(f, ((i % cols) * (w + 6), (i // cols) * (h + 6)))
     send(name, sheet.resize((sheet.width // 2, sheet.height // 2)))
-STEPS = [("bigger", dict(icon_size=60.0)), ("smaller", dict(icon_size=40.0)), ("magup", dict(icon_size=40.0, magnification=1.7)), ("magdown", dict(icon_size=40.0, magnification=1.1))]
-for which in ("before", "full"):
-    for edge, box in PLACES.items():
+STEPS = [("bigger", dict(icon_size=60.0)), ("smaller", dict(icon_size=40.0)), ("bigger2", dict(icon_size=56.0)), ("smaller2", dict(icon_size=36.0))]
+for which in ("full",):
+    for edge, box in [("bottom", PLACES["bottom"])]:
         u.SystemParametersInfoW(20, 0, r"D:\flat.bmp", 3); time.sleep(1.5)
         wall = ImageGrab.grab(box).convert("RGB")
         state = dict(dock_edge=edge, move_hint_seen=True, top_bar=False, icon_size=46.0, magnification=1.25)
