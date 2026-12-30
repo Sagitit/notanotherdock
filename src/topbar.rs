@@ -1880,7 +1880,7 @@ impl Bar {
     fn dress_capsules(&mut self, glass: &[(WidgetId, [f32; 4], f32)]) -> Result<()> {
         let under = self.under.Children()?;
         let bend = crate::lens::look(crate::material::Part::TopBar).bend;
-        let key = |id, rect| capsule_key(id, rect, self.s, bend);
+        let key = |id, rect| capsule_key(id, rect, self.s, bend, self.shown.ink);
         self.capsules.retain(|(old, host)| {
             let stays = glass.iter().any(|&(id, rect, _)| key(id, rect) == *old);
             if !stays {
@@ -1914,6 +1914,17 @@ impl Bar {
                     body.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
                     body.SetBrush(&crate::slab::body(&c, &host, &area.visual.cast()?, &place, (key.1, (rect[2], rect[3]), key.2), bend, &mask)?)?;
                     crate::rim::sheen(&self.gfx, &host.Children()?, &body, key.1, key.2, &|_| {})?.SetOpacity(crate::rim::FADING)?;
+                    if !self.shown.ink {
+                        // Turned down on dark glass, to sit with the bar's own shade.
+                        let shade = c.CreateMaskBrush()?;
+                        shade.SetSource(&c.CreateColorBrushWithColor(crate::gfx::color((0, 0, 0, 255)))?)?;
+                        shade.SetMask(&mask)?;
+                        let over = c.CreateSpriteVisual()?;
+                        over.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+                        over.SetBrush(&shade)?;
+                        over.SetOpacity(0.25)?;
+                        host.Children()?.InsertAtTop(&over)?;
+                    }
                     self.capsules.push((key, host.clone()));
                     host
                 }
@@ -1926,18 +1937,18 @@ impl Bar {
     }
 }
 
-/// A capsule's widget, corners, scale and bend.
-type Capsule = (WidgetId, f32, f32, f32);
+/// A capsule's widget, corners, scale and bend, and whether its glass is light.
+type Capsule = (WidgetId, f32, f32, f32, bool);
 
 /// Placement and width can change in place. The glass is made with its radius, scale
 /// and bend.
-fn capsule_key(id: WidgetId, rect: [f32; 4], s: f32, bend: f32) -> Capsule {
-    (id, rect[3] * 0.5, s, bend)
+fn capsule_key(id: WidgetId, rect: [f32; 4], s: f32, bend: f32, light: bool) -> Capsule {
+    (id, rect[3] * 0.5, s, bend, light)
 }
 
 #[test]
 fn a_capsule_keeps_its_glass_only_at_the_same_radius_and_scale() {
-    let key = |rect, s| capsule_key(WidgetId::Weather, rect, s, 40.0);
+    let key = |rect, s| capsule_key(WidgetId::Weather, rect, s, 40.0, false);
     let first = key([0.0, 0.0, 80.0, 24.0], 1.0);
     assert_eq!(first, key([5.0, 1.0, 90.0, 24.0], 1.0));
     assert_ne!(first, key([0.0, 0.0, 80.0, 24.0], 1.01));
