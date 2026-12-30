@@ -28,10 +28,17 @@ const ROW: f32 = 48.;
 /// The least width of the field and its results: names have about 316 between the icon and the buttons.
 const NARROWEST: f32 = 420.;
 /// Half the room between the highlight and the results' glass, or the row beside it.
+/// The most the results' glass is rounded. The highlight's corners run alongside, in from it by
+/// the gap: any rounder and a row's highlight is a pill inside a box.
+const ROUND: f32 = 17.;
 const PAD: f32 = 2.;
 const SOFT_PAD: f32 = 3.;
 mod a11y;
 
+/// How round the results' glass is: as the dock, up to [`ROUND`].
+fn roundness(cfg: &Config, bar_h: f32) -> f32 {
+    cfg.layout.corner_radius.min(bar_h * 0.5).min(ROUND)
+}
 fn pad(cfg: &Config) -> f32 {
     if cfg.glass().liquid { SOFT_PAD } else { PAD }
 }
@@ -1184,7 +1191,7 @@ impl DockSearch {
                 mask.SetMask(&self.gfx.rounded_brush(radius, None)?)?;
                 sprite.SetBrush(&mask)
             };
-            let outer = self.cfg.layout.corner_radius.min(self.bar_h * 0.5);
+            let outer = roundness(&self.cfg, self.bar_h);
             // Follows the panel as it grows, and stops above the field once that is split off.
             let line = self.s.round();
             let inside = c.CreateExpressionAnimationWithExpression(&HSTRING::from(
@@ -1245,7 +1252,7 @@ impl DockSearch {
             &self.cfg,
             &self.gfx,
             &self.visuals.backdrop,
-            self.cfg.layout.corner_radius.min(self.bar_h * 0.5) * self.s,
+            roundness(&self.cfg, self.bar_h) * self.s,
             self.s.round(),
             edge,
         );
