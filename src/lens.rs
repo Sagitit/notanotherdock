@@ -10,6 +10,8 @@
 //! behind it or it rests somewhere else. While the piece is anywhere but where the picture was
 //! drawn for (moving, growing, sliding away), the picture is out of sight: an expression on the
 //! compositor says so, so it's true in every picture without this thread doing anything.
+//! (One of the dock's own pieces may be a short way off and still show its picture, stretched to
+//! it: see `give`.)
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -260,7 +262,7 @@ pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisu
         sprite.SetOffset(crate::gfx::v3(-m, -m, 0.0))?;
         sprite.SetIsVisible(false)?;
         // (A capsule on the top bar stays where it is.)
-        let drawn_for = (kind != Kind::Bar).then(|| tie(c, &sprite, rim.as_ref(), host, under)).transpose()?;
+        let drawn_for = (kind != Kind::Bar).then(|| tie(c, &sprite, rim.as_ref(), host, under, give(kind, s))).transpose()?;
         host.Children()?.InsertAbove(&sprite, rim.as_ref().unwrap_or(body))?;
         Ok(Piece {
             host: host.clone(),
@@ -313,10 +315,36 @@ pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisu
 const NEAR: f32 = 1.0;
 const GONE: f32 = 4.0;
 
+/// The same for one of the dock's own pieces (DIPs). Its picture is stretched to the piece like
+/// a nine-grid and goes where it goes, so as icons grow under the mouse the edge stays as bright
+/// and as bent as at rest, showing what was behind a few pixels away until it's drawn again.
+const DOCK_NEAR: f32 = 80.0;
+const DOCK_GONE: f32 = 120.0;
+
+/// How far (px) a piece's picture stays on it: whole up to the first, gone from the second.
+fn give(kind: Kind, s: f32) -> (f32, f32) {
+    if kind == Kind::Dock { (DOCK_NEAR * s, DOCK_GONE * s) } else { (NEAR, GONE) }
+}
+
+/// A piece drawn over `was` and now over `under` can still show that picture.
+fn still_shows(kind: Kind, s: f32, was: [i32; 4], under: [i32; 4]) -> bool {
+    let near = give(kind, s).0;
+    was == under || was[0] != i32::MIN && (0..4).all(|i| (was[i].abs_diff(under[i]) as f32) <= near)
+}
+
+#[test]
+fn a_dock_pieces_picture_stays_on_it_while_icons_grow() {
+    let at = [500, 900, 300, 60];
+    assert!(still_shows(Kind::Dock, 1.0, at, [460, 900, 340, 60]));
+    assert!(!still_shows(Kind::Dock, 1.0, at, [500, 1000, 300, 60]));
+    assert!(!still_shows(Kind::Card, 1.0, at, [460, 900, 340, 60]));
+    assert!(!still_shows(Kind::Dock, 1.0, [i32::MIN; 4], at));
+}
+
 /// Has `sprite` show only while `host` is where, and as big as, its picture was drawn for, and
 /// `rim` only while it doesn't. The compositor sees to it in every picture, whatever moves the
 /// piece.
-fn tie(c: &Compositor, sprite: &SpriteVisual, rim: Option<&SpriteVisual>, host: &ContainerVisual, under: &[&ContainerVisual]) -> Result<CompositionPropertySet> {
+fn tie(c: &Compositor, sprite: &SpriteVisual, rim: Option<&SpriteVisual>, host: &ContainerVisual, under: &[&ContainerVisual], (near, gone): (f32, f32)) -> Result<CompositionPropertySet> {
     let drawn_for = c.CreatePropertySet()?;
     for name in ["X", "Y", "W", "H"] {
         drawn_for.InsertScalar(&HSTRING::from(name), -100_000.0)?;
@@ -332,7 +360,7 @@ fn tie(c: &Compositor, sprite: &SpriteVisual, rim: Option<&SpriteVisual>, host: 
         shift("X", "X", "_41"),
         shift("Y", "Y", "_42"),
     );
-    let shows = format!("q.F * Clamp(({GONE:.1} - {far}) / {:.1}, 0, 1)", GONE - NEAR);
+    let shows = format!("q.F * Clamp(({gone:.1} - {far}) / {:.1}, 0, 1)", gone - near);
     for (sprite, expr) in [(Some(sprite), shows.clone()), (rim, format!("1 - {shows}"))] {
         let Some(sprite) = sprite else { continue };
         let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
@@ -747,6 +775,11 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
         }
         // On the move: drawn again once it rests (its picture is out of sight until then).
         if painted.is_some_and(|(was, l)| l == look && was != under) && piece.changed.get().elapsed() < SETTLE {
+            // (A short way, as icons grow: the picture it has goes along.)
+            if piece.drawn.get().is_some() && painted.is_some_and(|(was, _)| still_shows(piece.kind, piece.s, was, under)) {
+                waiting = true;
+                continue;
+            }
             // (The window it's on may be what moves, which the compositor can't see. Its picture
             // counts for nowhere now, so that it's drawn again even back where it was.)
             piece.unplaced();
@@ -784,7 +817,8 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
             let _ = drawn_for.InsertScalar(&HSTRING::from("Y"), at[1]);
         }
         // (Not when only what's behind it changed.)
-        if painted.is_none_or(|(was, _)| was != under) || piece.drawn.get().is_none() {
+        // (Nor when the one it replaces was still showing: fading would take the edge away first.)
+        if painted.is_none_or(|(was, _)| !still_shows(piece.kind, piece.s, was, under)) || piece.drawn.get().is_none() {
             piece.fade_in();
         }
         piece.painted.set(Some((under, look)));
