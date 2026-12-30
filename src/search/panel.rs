@@ -208,6 +208,8 @@ struct ResultList {
     tall: usize,
     /// The search has run long enough with nothing to show that it says so.
     waited: bool,
+    /// The line saying nothing matches is up: it stays while the next letters are looked up.
+    unmatched: bool,
     /// Files of the last query, shown until the ones for this query arrive.
     held: Vec<Item>,
     first: usize,
@@ -968,7 +970,7 @@ impl DockSearch {
         self.catalog.loading || self.catalog.pending || self.sync.pending
     }
     fn rows(&self) -> usize {
-        if self.list.hits.is_empty() && (self.input.edit.text().trim().is_empty() || (self.searching() && !self.list.waited)) {
+        if self.list.hits.is_empty() && (self.input.edit.text().trim().is_empty() || (self.searching() && !self.list.waited && !self.list.unmatched)) {
             0
         } else {
             self.list.hits.len().max(1).min(self.list.capacity())
@@ -1052,6 +1054,7 @@ impl DockSearch {
         // New results replace the rows a scroll was sliding away.
         self.stop_sliding();
         self.hold_height();
+        self.list.unmatched = self.list.hits.is_empty() && self.rows() > 0 && (self.list.unmatched || !self.searching());
         let old = self.stage.panel();
         let empty = self.rows() == 0;
         if empty {
@@ -1377,7 +1380,7 @@ impl DockSearch {
                 }
                 if self.rows() > 0 {
                     if self.list.hits.is_empty() {
-                        let status = if self.searching() {
+                        let status = if self.searching() && !self.list.unmatched {
                             crate::lang::t("Searching…")
                         } else if self.sync.partial && self.search_synced() {
                             crate::lang::t("No match in scanned folders · Synced search incomplete")
@@ -1846,6 +1849,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let _ = KillTimer(hwnd, SLOW);
                 with(|p| if p.open && p.searching() && p.list.hits.is_empty() {
                     p.list.waited = true;
+                    p.list.unmatched = false;
                     p.layout(false);
                     let _ = p.paint();
                 });
@@ -2510,6 +2514,10 @@ fn hidden_typing_keeps_the_list_still() {
             // The answer is nothing: no tall empty box while waiting to shrink.
             assert_eq!((p.list.hits.len(), p.slots()), (0, 1));
             assert_ne!(p.stage.panel(), before);
+            // Another letter: the line stays as it is while that's looked up.
+            let said = p.stage.panel();
+            p.insert("q");
+            assert_eq!((p.rows(), p.stage.panel()), (1, said));
             p.input.edit.select_all();
             p.key(VK_DELETE);
             assert_eq!((p.rows(), p.slots()), (0, 0));
