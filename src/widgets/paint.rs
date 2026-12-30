@@ -322,11 +322,18 @@ pub fn rail_cells(ctx: &Ctx, surface: &CompositionDrawingSurface, cells: &[Cell]
         let ink = p.ink();
         // In the middle of the column, smaller if it's long (and ending in "…" if still too long).
         let line = |text: &str, face, mid: f32, size: f32, alpha, colour| -> Result<()> {
-            let size = size * s;
-            let width = measure(ctx, text, face, size);
-            let k = (ACROSS * s / width.max(1.)).clamp(0.6, 1.);
-            let left = (w - (width * k).min(ACROSS * s)) / 2.;
-            p.text(text, left, mid * s, left + ACROSS.min(width * k / s + 1.) * s, face, size * k, colour, alpha)?;
+            let mut size = size * s;
+            let mut width = measure(ctx, text, face, size);
+            // (The font's shapes change with its size: measured again once it's smaller.)
+            for _ in 0..2 {
+                if width > ACROSS * s {
+                    size *= (ACROSS * s / width * 0.98).max(0.6);
+                    width = measure(ctx, text, face, size);
+                }
+            }
+            let across = width.min(ACROSS * s);
+            let left = (w - across) / 2.;
+            p.text(text, left, mid * s, left + across + 3. * s, face, size, colour, alpha)?;
             Ok(())
         };
         for (i, cell) in cells.iter().take(shown).enumerate() {
@@ -344,7 +351,7 @@ pub fn rail_cells(ctx: &Ctx, surface: &CompositionDrawingSurface, cells: &[Cell]
                 }
                 _ => {
                     match cell.detail {
-                        Detail::Sky(code, day) => p.sign(code, day, w / 2., (y + 17.) * s, 28. * s, 1.)?,
+                        Detail::Sky(code, day) => p.sign(code, day, w / 2., (y + 17.) * s, 26. * s, 1.)?,
                         Detail::Quota(Some(logo), _, _) => {
                             let size = 12. * s;
                             let across = measure(ctx, cell.top, Face::Bold, size).min(28. * s);
@@ -354,15 +361,15 @@ pub fn rail_cells(ctx: &Ctx, surface: &CompositionDrawingSurface, cells: &[Cell]
                         }
                         _ => {
                             let size = match cell.face { Face::Emoji => 22., Face::Icon => 21., _ => 13. };
-                            line(cell.top, cell.face, y + 16., size, 0.92, ink)?;
+                            line(cell.top, cell.face, y + 15., size, 0.92, ink)?;
                         }
                     }
-                    line(cell.value, Face::Bold, y + 37., 18., 1., ink)?;
+                    line(cell.value, Face::Bold, y + 34., 18., 1., ink)?;
                     match cell.detail {
                         Detail::Meter(frac, colour) | Detail::Quota(_, Some(frac), colour) => {
-                            p.centered_bar(14. * s, (y + 51.) * s, 42. * s, frac, colour, 1.)?;
+                            p.centered_bar(14. * s, (y + 49.) * s, 42. * s, frac, colour, 1.)?;
                         }
-                        Detail::Change(delta, colour) => line(delta, Face::Bold, y + 51., 12., 1., colour)?,
+                        Detail::Change(delta, colour) => line(delta, Face::Bold, y + 49., 12., 1., colour)?,
                         _ => {}
                     }
                 }
