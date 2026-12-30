@@ -6,6 +6,8 @@
 //! that crashes it, fills its memory or keeps it going for ever only takes that copy with it.
 
 use std::io::{Read, Write};
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Instant;
 
 use jxl::api::{Event, JxlColorType, JxlDataFormat, JxlDecoder, JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat};
 
@@ -130,6 +132,7 @@ fn apart(exe: &std::path::Path, bytes: &[u8]) -> Result<Vec<u8>, String> {
     let (input, output) = (child.stdin.take(), child.stdout.take());
     let (send, receive) = std::sync::mpsc::channel();
     let owned = bytes.to_vec();
+    let until = Instant::now() + PATIENCE;
     let talking = std::thread::Builder::new().name("jpeg xl".into()).spawn(move || {
         // (The copy reads the whole file before it says anything.)
         if let Some(mut input) = input {
@@ -140,13 +143,20 @@ fn apart(exe: &std::path::Path, bytes: &[u8]) -> Result<Vec<u8>, String> {
         let _ = send.send(matches!(read, Some(Ok(_))).then_some(bmp));
     });
     let answer = talking.is_ok().then(|| receive.recv_timeout(PATIENCE));
-    if !matches!(answer, Some(Ok(_))) {
-        let _ = child.kill();
-    }
-    let ended = child.wait().map_err(|e| e.to_string())?;
+    // (One that has said its piece and doesn't leave is ended too, when the time is up.)
+    let ended = loop {
+        if let Some(ended) = child.try_wait().map_err(|e| e.to_string())? {
+            break ended;
+        }
+        if !matches!(answer, Some(Ok(_))) || Instant::now() >= until {
+            let _ = child.kill();
+            break child.wait().map_err(|e| e.to_string())?;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
     match answer {
         Some(Ok(Some(bmp))) if ended.success() && bmp.len() > HEAD => Ok(bmp),
-        Some(Err(_)) => Err("the picture took too long to open".into()),
+        Some(Err(RecvTimeoutError::Timeout)) => Err("the picture took too long to open".into()),
         _ => Err(format!("the picture couldn't be opened ({ended})")),
     }
 }
