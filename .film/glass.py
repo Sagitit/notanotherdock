@@ -22,6 +22,7 @@ cfgd = os.environ["APPDATA"] + r"\HarborDock"; os.makedirs(cfgd, exist_ok=True)
 base = json.load(open(r".film\config.json"))
 base.update(hide_taskbar=True, status_area=True, window_previews=False, magnification=2.2, animation_ms=500, glass_theme="dark", theme="dark", show_in_recordings=True, move_hint_seen=True, top_bar=False, weather=True, resources=True, weather_city="Amman",
     background_color="liquid", liquid_bend=40.0, liquid_blur=1.0, liquid_vivid=1.6, liquid_dark=0.0, liquid_rim=0.0, show_labels=False, show_widget_labels=False, show_status_labels=False)
+if tag == 'desk': base.update(top_bar=True, liquid_widgets='glass', stocks=False, now_playing=False, desktop_widgets=['stocks-medium@300,200'])
 if tag == 'more': base.update(top_bar=True, search_shortcut='ctrl_space', dock_search=True)
 json.dump(base, open(cfgd + r"\config.json", "w"))
 open(cfgd + r"\run-without-installing.txt", "w").write(os.path.abspath(exe)); open(cfgd + r"\setup-done", "w").write("1")
@@ -101,6 +102,17 @@ try:
     clock = named(p, " PM", " AM", "Clock") or (1850, 4, 1900, 22); print("clock", clock)
     click((clock[0] + clock[2]) // 2, (clock[1] + clock[3]) // 2); f = film((960, 0, 1920, 1080), 1.4); sheet("nc-open", f, (0, 0, 960, 1080), .4, 10); time.sleep(2); put("nc-rest", ImageGrab.grab((960, 0, 1920, 1080)))
     key(27); time.sleep(1.5)
+  if tag == "desk":
+    wall(True); time.sleep(3)
+    put("bar", ImageGrab.grab((960, 0, 1920, 60)).resize((1920, 120))); put("rest", ImageGrab.grab((200, 100, 1200, 700)))
+    def pull(name, x, y, dx, dy):
+        move(x, y); time.sleep(.4); u.mouse_event(2, 0, 0, 0, 0); time.sleep(.2); out = []
+        for i in range(1, 25):
+            move(x + dx * i // 24, y + dy * i // 24); time.sleep(.03); out.append((i * .03, np.asarray(ImageGrab.grab((200, 100, 1200, 700)))))
+        sheet(name, out, (0, 0, 1000, 600), .5, 6); u.mouse_event(4, 0, 0, 0, 0); f = film((200, 100, 1200, 700), .8); sheet(name + "-end", f, (0, 0, 1000, 600), .5, 6); time.sleep(1); put(name + "-rest", ImageGrab.grab((200, 100, 1200, 700)))
+    pull("drag", 400, 250, 120, 60)
+    h = u.FindWindowW("HarborDockDesktopWidget", None); r = (C.c_int * 4)(); u.GetWindowRect(H(h), r); print("card", list(r))
+    pull("size", r[2] - 24, r[3] - 24, 60, 190)
 except Exception: traceback.print_exc()
 print("alive", p.poll() is None, flush=True); subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True)
 log = os.path.join(os.environ["TEMP"], "HarborDock", "harbor-dock.log")
