@@ -805,10 +805,10 @@ impl Quick {
         // the control changes. (Down before across: the words pass under the icon, not over it.)
         let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
         let (down, over) = (between(tall, 0.0, 0.6), between(tall, 0.5, 1.0));
+        let side = lerp(36.0, 48.0, tall) * s;
+        let mid = lerp(14.0, 16.0, tall) * s + side / 2.0;
+        let c = (lerp((r.left + r.right) / 2.0, r.left + mid, across), lerp((r.top + r.bottom) / 2.0, r.top + mid, across));
         if layer != BARE {
-            let side = lerp(36.0, 48.0, tall) * s;
-            let mid = lerp(14.0, 16.0, tall) * s + side / 2.0;
-            let c = (lerp((r.left + r.right) / 2.0, r.left + mid, across), lerp((r.top + r.bottom) / 2.0, r.top + mid, across));
             let square = |side: f32| D2D_RECT_F { left: c.0 - side / 2.0, top: c.1 - side / 2.0, right: c.0 + side / 2.0, bottom: c.1 + side / 2.0 };
             if across > 0.01 {
                 pen.fill(square(side), side, D2D1_COLOR_F { a: circle.a * across, ..circle })?;
@@ -822,12 +822,14 @@ impl Quick {
         let right = r.right - 5.0 * s;
         let x = r.left + lerp(57.0, 18.0, over) * s;
         let need = pen.width(&name, NAME).max(pen.width(&detail, DETAIL)).min((WIDE_W - 62.0) * s);
-        let words = between(across, 0.3, 0.6) * between(right - x - need, -5.0 * s, 0.0);
+        let cy = (r.top + r.bottom) / 2.0;
+        let under = if detail.is_empty() { 0.0 } else { 17.0 };
+        let beside = cy - if detail.is_empty() { 8.5 } else { 16.0 } * s;
+        let top = lerp(beside, r.bottom - (under + 34.0) * s, down);
+        // (Nor over the icon: not until it's out of their way, to their left or above them.)
+        let clear = between(x - (c.0 + side / 2.0), -2.0 * s, 4.0 * s).max(between(top - (c.1 + side / 2.0), -2.0 * s, 4.0 * s));
+        let words = between(across, 0.3, 0.6) * between(right - x - need, -5.0 * s, 0.0) * clear;
         if words > 0.01 {
-            let cy = (r.top + r.bottom) / 2.0;
-            let under = if detail.is_empty() { 0.0 } else { 17.0 };
-            let beside = cy - if detail.is_empty() { 8.5 } else { 16.0 } * s;
-            let top = lerp(beside, r.bottom - (under + 34.0) * s, down);
             let title = Type { size: lerp(13.0, 14.0, tall), ..NAME };
             pen.text(&name, D2D_RECT_F { left: x, top, right, bottom: top + lerp(17.0, 19.0, tall) * s }, title, pen.ink(0.95 * words))?;
             if !detail.is_empty() {
@@ -1286,10 +1288,11 @@ impl Quick {
         };
         // (A form without its icon is another picture: a negative width tells them apart.)
         let key = |v: (f32, f32)| ((v.0 * 4.0).round() as i32 * if icon.is_some() { -1 } else { 1 }, (v.1 * 4.0).round() as i32);
-        // One look is gone before the other comes: two sets of words over each other read as a glitch.
-        let mut shown = vec![(to, between(t, 0.35, 1.0))];
+        // One look is gone before the other comes: two sets of words over each other read as a
+        // glitch. Both wait out the middle, where a gliding icon is still on its way.
+        let mut shown = vec![(to, between(t, 0.6, 1.0))];
         if key(from) != key(to) {
-            shown.push((from, between(1.0 - t, 0.35, 1.0)));
+            shown.push((from, between(1.0 - t, 0.6, 1.0)));
         }
         for &(dims, opacity) in &shown {
             let at = match pic.forms.iter().position(|f| f.key == key(dims)) {

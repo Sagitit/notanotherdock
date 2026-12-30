@@ -48,6 +48,10 @@ const QUERY: usize = 2;
 const SHRINK: usize = 9;
 /// How long typing has to rest before the list gives up unused height.
 const SHRINK_MS: u32 = 600;
+/// A search with nothing to show yet opens no empty panel. Still nothing after this long, and
+/// it says it's searching.
+const SLOW: usize = 10;
+const SLOW_MS: u32 = 700;
 type ArtworkJob = (String, &'static str);
 struct ArtworkRequests {
     wake: mpsc::SyncSender<()>,
@@ -202,6 +206,8 @@ struct ResultList {
     visible: usize,
     /// Rows of height kept while typing. See `DockSearch::slots`.
     tall: usize,
+    /// The search has run long enough with nothing to show that it says so.
+    waited: bool,
     /// Files of the last query, shown until the ones for this query arrive.
     held: Vec<Item>,
     first: usize,
@@ -552,6 +558,7 @@ fn close() {
         p.list.held.clear();
         let _ = KillTimer(p.hwnd, QUERY);
         let _ = KillTimer(p.hwnd, SHRINK);
+        let _ = KillTimer(p.hwnd, SLOW);
         p.return_to_dock();
     });
 }
@@ -899,6 +906,7 @@ impl DockSearch {
             let _ = self.visuals.selection.SetImplicitAnimations(glide.as_ref());
         }
         self.list.advanced = None;
+        self.list.waited = false;
         self.catalog.files.clear();
         // Only files that were in view. One from further down would flash up for a moment.
         let shown: Vec<_> = self.list.hits.iter().take(self.list.visible).filter(|i| matches!(i.kind, "File" | "Folder")).cloned().collect();
@@ -926,6 +934,10 @@ impl DockSearch {
         if self.catalog.pending && same_scope { self.list.held = shown; }
         unsafe {
             let _ = KillTimer(self.hwnd, QUERY);
+            let _ = KillTimer(self.hwnd, SLOW);
+            if self.catalog.pending || self.sync.pending {
+                SetTimer(self.hwnd, SLOW, SLOW_MS, None);
+            }
             if !self.sync.pending && let Some(tx) = &self.sync.tx { let _ = tx.send(String::new()); }
             if self.catalog.pending || self.sync.pending {
                 let delay = if query.trim().chars().count() < 3 { 55 } else { 24 };
@@ -951,8 +963,12 @@ impl DockSearch {
             history.suggestions(apps, paths, cfg.limit as usize, learning::hour())
         })
     }
+    /// Results are still on their way.
+    fn searching(&self) -> bool {
+        self.catalog.loading || self.catalog.pending || self.sync.pending
+    }
     fn rows(&self) -> usize {
-        if self.list.hits.is_empty() && self.input.edit.text().trim().is_empty() {
+        if self.list.hits.is_empty() && (self.input.edit.text().trim().is_empty() || (self.searching() && !self.list.waited)) {
             0
         } else {
             self.list.hits.len().max(1).min(self.list.capacity())
@@ -1015,6 +1031,10 @@ impl DockSearch {
             if !next.iter().any(|i| i.target.eq_ignore_ascii_case(&item.target)) {
                 next.push(Item { held: true, fit: super::LEFT_OVER, ..item.clone() });
             }
+        }
+        // Nothing yet for these letters: what was there stays until the answer, not a blank.
+        if next.is_empty() && self.searching() && !query.trim().is_empty() && self.list.advanced.is_none() {
+            next = self.list.hits.iter().take(self.list.visible).map(|i| Item { held: true, fit: super::LEFT_OVER, ..i.clone() }).collect();
         }
         let shown: Vec<_> = self.list.hits.iter().take(self.list.visible).map(|i| i.target.clone()).collect();
         super::keep_places(&mut next, &shown);
@@ -1356,7 +1376,7 @@ impl DockSearch {
                 }
                 if self.rows() > 0 {
                     if self.list.hits.is_empty() {
-                        let status = if self.catalog.loading || self.catalog.pending || self.sync.pending {
+                        let status = if self.searching() {
                             crate::lang::t("Searching…")
                         } else if self.sync.partial && self.search_synced() {
                             crate::lang::t("No match in scanned folders · Synced search incomplete")
@@ -1819,6 +1839,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_TIMER if wp.0 == BLINK => {
                 with(|p| if p.open {
                     let _ = p.blink();
+                });
+            }
+            WM_TIMER if wp.0 == SLOW => {
+                let _ = KillTimer(hwnd, SLOW);
+                with(|p| if p.open && p.searching() && p.list.hits.is_empty() {
+                    p.list.waited = true;
+                    p.layout(false);
+                    let _ = p.paint();
                 });
             }
             WM_TIMER if wp.0 == SHRINK => {
@@ -2484,6 +2512,14 @@ fn hidden_typing_keeps_the_list_still() {
             p.input.edit.select_all();
             p.key(VK_DELETE);
             assert_eq!((p.rows(), p.slots()), (0, 0));
+            // Nothing to show yet: no empty panel, until the wait is long enough to say so.
+            p.insert("qqzz");
+            assert!(p.catalog.pending && p.list.hits.is_empty());
+            assert_eq!((p.rows(), p.slots()), (0, 0));
+            p.list.waited = true;
+            assert_eq!(p.rows(), 1);
+            p.input.edit.select_all();
+            p.key(VK_DELETE);
         }
         unsafe {
             let _ = DestroyWindow(p.hwnd);

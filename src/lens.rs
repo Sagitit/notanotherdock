@@ -289,6 +289,7 @@ pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisu
     })();
     match made {
         Ok(piece) => {
+            FIRST.get_or_init(Instant::now);
             PIECES.with(|p| p.borrow_mut().push(Rc::new(piece)));
             crate::liquid::nudge();
         }
@@ -469,6 +470,73 @@ pub fn discard(monitor: Option<RECT>) {
 /// What the lenses are drawn from is a new picture altogether: all of them are out of date.
 pub fn stale() {
     PIECES.with(|p| p.borrow().iter().for_each(|p| p.painted.set(None)));
+}
+
+/// When the first lens was made. At sign-in the screen is still coming together (the wallpaper,
+/// the graphics card), and a picture drawn then can show what isn't there: seen as a thick black
+/// band inside every piece's edge.
+static FIRST: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+const SETTLING_IN: Duration = Duration::from_secs(120);
+
+/// Called every few seconds: for the first two minutes, every picture is drawn afresh.
+pub fn settle_in() {
+    if FIRST.get().is_some_and(|at| at.elapsed() < SETTLING_IN) {
+        // (Due, not stale: a stale picture would fade in anew, which shows.)
+        PIECES.with(|p| p.borrow().iter().for_each(|p| p.due.set(true)));
+        crate::liquid::nudge();
+    }
+}
+
+/// Says in the log, once, if an edge came out black while the dock was settling in: the screen
+/// it was drawn from was black there.
+fn note_black(device: &ID3D11Device, texture: &ID3D11Texture2D, size: (u32, u32)) {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if SAID.load(Ordering::Relaxed) || FIRST.get().is_none_or(|at| at.elapsed() >= SETTLING_IN) {
+        return;
+    }
+    let Ok(pixels) = read_back(device, texture, size) else { return };
+    if black_edge(&pixels) {
+        SAID.store(true, Ordering::Relaxed);
+        crate::health::log(&format!("liquid glass: an edge was drawn black {} s after the dock started", FIRST.get().map_or(0, |at| at.elapsed().as_secs())));
+    }
+}
+
+/// Whether the parts of a picture (BGRA) that show are all but black.
+fn black_edge(pixels: &[u8]) -> bool {
+    let showing: Vec<u8> = pixels.chunks_exact(4).filter(|p| p[3] > 200).flatten().copied().collect();
+    brightness(&showing).is_some_and(|b| b < 0.03)
+}
+
+#[test]
+fn a_black_edge_is_told_from_a_dark_one() {
+    let black = [0u8, 0, 0, 255].repeat(4);
+    let dusk = [30u8, 20, 15, 255].repeat(4);
+    assert!(black_edge(&black) && !black_edge(&dusk));
+    // Nothing shows: nothing to tell.
+    assert!(!black_edge(&[0u8; 16]));
+}
+
+/// The first `size` pixels of `texture`, waited for.
+fn read_back(device: &ID3D11Device, texture: &ID3D11Texture2D, (w, h): (u32, u32)) -> Result<Vec<u8>> {
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    unsafe {
+        texture.GetDesc(&mut desc);
+        (desc.Width, desc.Height, desc.Usage, desc.BindFlags, desc.CPUAccessFlags) = (w, h, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32);
+        let mut copy = None;
+        device.CreateTexture2D(&desc, None, Some(&mut copy))?;
+        let copy = copy.ok_or_else(|| Error::from(E_FAIL))?;
+        let ctx = device.GetImmediateContext()?;
+        let part = D3D11_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 };
+        ctx.CopySubresourceRegion(&copy, 0, 0, 0, 0, texture, 0, Some(&part));
+        let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+        ctx.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+        let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h as usize {
+            pixels.extend_from_slice(std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), w as usize * 4));
+        }
+        ctx.Unmap(&copy, 0);
+        Ok(pixels)
+    }
 }
 
 /// The piece `host` rests at `rect` (x, y, width, height, px): in the dock window, or on its
@@ -751,25 +819,7 @@ pub fn still(backdrop: &Backdrop, under: [i32; 4], radius: f32, s: f32, mirrored
             *g = Some(Gpu::new(device).inspect_err(|_| FAILED.set(true))?);
         }
         let (out, (w, h)) = g.as_mut().ok_or_else(|| Error::from(E_FAIL))?.render(&backdrop.texture, under, 0, &o, s, mirrored)?;
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        unsafe {
-            out.texture.GetDesc(&mut desc);
-            (desc.Width, desc.Height, desc.Usage, desc.BindFlags, desc.CPUAccessFlags) = (w, h, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32);
-            let mut copy = None;
-            device.CreateTexture2D(&desc, None, Some(&mut copy))?;
-            let copy = copy.ok_or_else(|| Error::from(E_FAIL))?;
-            let ctx = device.GetImmediateContext()?;
-            let part = D3D11_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 };
-            ctx.CopySubresourceRegion(&copy, 0, 0, 0, 0, &out.texture, 0, Some(&part));
-            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-            ctx.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
-            let mut pixels = Vec::with_capacity((w * h * 4) as usize);
-            for y in 0..h as usize {
-                pixels.extend_from_slice(std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), w as usize * 4));
-            }
-            ctx.Unmap(&copy, 0);
-            Ok(pixels)
-        }
+        read_back(device, &out.texture, (w, h))
     });
     drawn.inspect_err(|e| crate::health::log(&format!("liquid glass: a card couldn't be drawn: {}", e.message()))).ok()
 }
@@ -990,6 +1040,7 @@ fn draw(device: &ID3D11Device, screen: &ID3D11Texture2D, piece: &Piece, under: [
         }
         g.as_mut().ok_or_else(|| Error::from(E_FAIL))?.render(screen, under, m as i32, &o, piece.s, mirrored)
     })?;
+    note_black(device, &picture.texture, size);
     // (Both only when they change: each is work for Windows, on every picture otherwise.)
     if piece.size.get() != size {
         piece.surface.Resize(windows::Graphics::SizeInt32 { Width: size.0 as i32, Height: size.1 as i32 })?;
