@@ -5,6 +5,7 @@
 /// The larger cards in the notification center.
 pub mod tile;
 pub mod signs;
+pub mod motion;
 pub mod win;
 
 use crate::gfx::{Upright as _, Formats as _};

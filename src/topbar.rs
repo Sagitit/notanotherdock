@@ -52,6 +52,10 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_TICK: usize = 1;
 /// It has slid away: it can go for good.
 const TIMER_GONE: usize = 2;
+/// The weather's capsule is drawn again while its sky moves (see `cards::motion`).
+const TIMER_SKY: usize = 3;
+/// How often: the whole bar is drawn for it, and a sky moves slowly.
+const SKY_MS: u32 = 100;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Part {
@@ -265,6 +269,22 @@ pub(crate) const CAPSULE_PAD: f32 = 7.0;
 /// An item drawn for widget `id`: they're named after it, one for each of its parts.
 fn of_widget(name: &str, id: WidgetId) -> bool {
     name.strip_prefix(id.key()).is_some_and(|rest| rest.starts_with(' '))
+}
+
+/// The weather a brief says, as `cards::motion` wants it: its code, and whether it's day.
+fn sky_of(brief: &Brief) -> Option<(u32, bool)> {
+    use crate::symbols::Symbol;
+    Some(match brief.symbol? {
+        Symbol::Sun => (0, true),
+        Symbol::Moon => (0, false),
+        Symbol::CloudSun => (2, true),
+        Symbol::Cloud => (3, true),
+        Symbol::Fog => (45, true),
+        Symbol::Rain => (61, true),
+        Symbol::Snow => (71, true),
+        Symbol::Storm => (95, true),
+        _ => return None,
+    })
 }
 
 /// What fills a widget's capsule, and its edge. `dark_words`: the bar's letters are dark.
@@ -1696,6 +1716,8 @@ impl Bar {
         // Where each widget's capsule of glass is, and how much of it there is.
         let lensed = crate::liquid::own_glass(self.hwnd, self.shown.capsules == Some(false));
         let mut glass: Vec<(WidgetId, [f32; 4], f32)> = Vec::new();
+        let moving = crate::cards::motion::now();
+        let mut skies = false;
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
             let mut off = POINT::default();
@@ -1727,6 +1749,15 @@ impl Bar {
                         brush.SetOpacity(whole);
                         brush.SetColor(&fill);
                         ctx.FillRoundedRectangle(&pill, &brush);
+                        if *id == WidgetId::Weather && whole > 0.99
+                            && let (Some(at), Some((code, day))) = (moving, self.shown.widgets.iter().find(|w| w.0 == *id).and_then(|w| sky_of(&w.1)))
+                        {
+                            let pen = crate::cards::Pen { ctx: &ctx, dwrite: &dwrite, s, dark: !self.shown.ink, accent: Default::default() };
+                            let r = D2D_RECT_F { left: pill.rect.left / s, top: pill.rect.top / s, right: pill.rect.right / s, bottom: pill.rect.bottom / s };
+                            let light = !coloured && self.shown.ink;
+                            pen.rounded(r, pill.radiusX / s, || crate::cards::motion::weather(&pen, code, day, r, at, light))?;
+                            skies = true;
+                        }
                         brush.SetColor(&rim);
                         ctx.DrawRoundedRectangle(&pill, &brush, 1.0, None);
                     }
@@ -1821,7 +1852,27 @@ impl Bar {
             drawing.end()?;
             result?;
         }
+        unsafe {
+            if skies {
+                SetTimer(self.hwnd, TIMER_SKY, SKY_MS, None);
+            } else {
+                let _ = KillTimer(self.hwnd, TIMER_SKY);
+            }
+        }
         self.dress_capsules(&glass)
+    }
+
+    /// The next picture of the weather's sky, while the bar can be seen there.
+    fn sky(&mut self) {
+        let mut r = RECT::default();
+        let seen = unsafe { IsWindowVisible(self.hwnd).as_bool() && GetWindowRect(self.hwnd, &mut r).is_ok() && self.items.iter().filter(|m| of_widget(&m.item.name, WidgetId::Weather)).any(|m| {
+            let (left, _, _) = m.at(1.0);
+            let x = if crate::gfx::is_mirrored(self.hwnd) { r.right - 1 - left as i32 } else { r.left + left as i32 };
+            WindowFromPoint(POINT { x, y: (r.top + r.bottom) / 2 }) == self.hwnd
+        }) };
+        if seen {
+            let _ = self.paint();
+        }
     }
 
     /// Puts a lens under each of `glass`'s capsules (x, y, width, height), and takes away the
@@ -2871,6 +2922,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             if let Some(mut bar) = bar {
                 bar.close();
             }
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == TIMER_SKY => {
+            with(hwnd, |b| b.sky());
             LRESULT(0)
         }
         WM_TIMER if wp.0 == TIMER_TICK => {

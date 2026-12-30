@@ -919,6 +919,11 @@ fn plans<'a>(pen: &Pen, list: &'a [Plan], x: f32, mut y: f32, wide: f32, foot: f
 }
 
 fn weather(pen: &Pen, w: &Weather, size: Size, ink: Rgb) -> Result<()> {
+    if let Some(t) = crate::cards::motion::now() {
+        let (wide, high) = size.dips();
+        let all = rect(0.0, 0.0, wide, high);
+        pen.rounded(all, ROUND, || crate::cards::motion::weather(pen, w.code, w.day, all, t, ink.0 < 0.5))?;
+    }
     pen.text(&w.city, rect(EDGE, 16.0, 146.0 + if size == Size::Small { 0.0 } else { 30.0 }, 36.0), 15.0, 600, -1, ink, 1.0)?;
     pen.text(&w.temp, rect(EDGE - 2.0, 33.0, 200.0, 83.0), 42.0, 300, -1, ink, 1.0)?;
     if size == Size::Small {

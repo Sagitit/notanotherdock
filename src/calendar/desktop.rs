@@ -45,6 +45,8 @@ const TIMER_ROOM: usize = 3;
 /// While something on a card never keeps still (liquid, bubbles): as often as the dock draws them.
 const TIMER_LIVELY: usize = 4;
 const LIVELY_MS: u32 = 33;
+/// The same for a sky, which is drawn whole and moves slowly.
+const SKY_MS: u32 = 66;
 
 /// What draws the pictures.
 struct Canvas {
@@ -976,6 +978,11 @@ impl Card {
     /// Moves what moves, under the same switches as in the dock, and says whether it goes on.
     fn sway(&mut self, cfg: &Config) -> bool {
         use crate::cards::win::desk;
+        // The sky behind a weather card (see `cards::motion`), in every look.
+        if self.kind == Kind::Weather {
+            self.moving = Default::default();
+            return self.facts.weather.is_ok() && cfg.dock_ms() > 0 && crate::cards::motion::now().is_some();
+        }
         let motion = cfg.widgets.battery_motion && crate::motion::windows_animates() && cfg.dock_ms() > 0 && !crate::motion::reduced();
         let look = cfg.widget_look().filter(|_| self.kind == Kind::Batteries && motion);
         let Some(look) = look else {
@@ -993,7 +1000,8 @@ impl Card {
     fn keep_moving(&mut self, cfg: &Config, seen: bool) {
         unsafe {
             if self.pull.is_none() && self.sway(cfg) && seen {
-                SetTimer(self.hwnd, TIMER_LIVELY, LIVELY_MS, None);
+                let every = if self.kind == Kind::Weather { SKY_MS } else { LIVELY_MS };
+                SetTimer(self.hwnd, TIMER_LIVELY, every, None);
             } else {
                 let _ = KillTimer(self.hwnd, TIMER_LIVELY);
             }
@@ -1006,7 +1014,7 @@ impl Card {
         if self.grow.is_none() && self.pull.is_none() {
             // (The last one comes to rest level, drawn whole.)
             let drawn = match cfg.widget_look() {
-                Some(look) if going => self.layered(canvas, walls, cfg, look).inspect_err(|e| crate::health::log(&format!("a desktop widget's liquid couldn't be drawn: {}", e.message()))).is_ok(),
+                Some(look) if going && self.kind == Kind::Batteries => self.layered(canvas, walls, cfg, look).inspect_err(|e| crate::health::log(&format!("a desktop widget's liquid couldn't be drawn: {}", e.message()))).is_ok(),
                 _ => false,
             };
             if !drawn {

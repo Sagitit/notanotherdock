@@ -622,6 +622,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             let face = if fit > 0 && !hours.is_empty() { 0 } else { face };
             match look {
                 Look::Flyouts => {
+                    s.motion(*code, *day, r, 0.0, !s.dark())?;
                     let (more, hint_a) = steps(ease(1, room >= sizes[2]));
                     let (moved, beside_a) = (more, if sizes[2] > sizes[1] { hint_a * fits(room, sizes[2]) } else { 0.0 });
                     let left = x - mix(sizes[0] * k, mix(sizes[1], sizes[2], moved).min(room), worded) / 2.0;
@@ -639,6 +640,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                     let (more, hint_a) = steps(ease(1, room >= sizes[2]));
                     let (top, bottom) = sky(*code, *day);
                     s.shade(r, 0.0, top, bottom, false)?;
+                    s.motion(*code, *day, r, 0.0, false)?;
                     let left = x - mix(sizes[0] * k, mix(sizes[1], sizes[2], more).min(room), worded) / 2.0;
                     s.sky(*code, *day, left + 18.0 * k, mid, 36.0 * k, false)?;
                     from(temp, left + 40.0 * k, mid, 20.0 * k, 600, WHITE, a)?;
@@ -648,6 +650,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                 }
                 _ => {
                     s.fill(r, 0.0, BLUE, 1.0)?;
+                    s.motion(*code, *day, r, 0.0, false)?;
                     if face == 0 {
                         let y = mid - 11.0 * worded;
                         let left = x - (32.0 + m(temp, 18.0, 600)) / 2.0;
@@ -1119,7 +1122,7 @@ impl Pen<'_> {
     }
 
     /// Draws cut to `r` with `round` corners.
-    pub(super) fn rounded(&self, r: D2D_RECT_F, round: f32, draw: impl FnOnce() -> Result<()>) -> Result<()> {
+    pub(crate) fn rounded(&self, r: D2D_RECT_F, round: f32, draw: impl FnOnce() -> Result<()>) -> Result<()> {
         if round <= 0.0 {
             return draw();
         }

@@ -601,6 +601,10 @@ pub(super) fn under(s: &Sheet, look: Look, chips: &[Chip], pill: D2D_RECT_F, bet
         // (Deep enough for white words down to its foot.)
         let (top, bottom) = sky(*code, *day);
         s.shade(rect(pill.left - PAST, pill.top, pill.right + PAST, pill.bottom), 0.0, darker(top, 0.88), darker(bottom, if *day { 0.70 } else { 1.0 }), false)?;
+        s.motion(*code, *day, pill, 0.0, false)?;
+    }
+    if let (Look::SoftGlass, [Chip::Weather { code, day, .. }]) = (look, chips) {
+        s.motion(*code, *day, pill, 0.0, !s.dark())?;
     }
     if matches!(chips.first(), Some(Chip::Quote { .. })) {
         let mid = (pill.top + pill.bottom) / 2.0;

@@ -108,6 +108,15 @@ impl Paint<'_> {
         self.pen(self.ink > 0.5, D2D1_COLOR_F::default(), |pen| pen.sign(code, day, x / s, y / s, k / s, a, self.ink < 0.5, 0.0))
     }
 
+    /// The weather moving behind a side dock's widget `w` pixels wide (see `cards::motion`).
+    fn weather_motion(&self, w: f32, code: u32, day: bool) -> Result<()> {
+        let Some(t) = crate::cards::motion::now() else { return Ok(()) };
+        let (s, light) = (self.s, self.ink < 0.5);
+        let gap = 5.0;
+        let r = D2D_RECT_F { left: gap, top: gap, right: w / s - gap, bottom: self.h / s - gap };
+        self.pen(!light, D2D1_COLOR_F::default(), |pen| pen.rounded(r, 8.0, || crate::cards::motion::weather(pen, code, day, r, t, light)))
+    }
+
     /// The colours a widget on a side dock stands on (see `chips::backdrop`), from corner to corner
     /// like the board's blocks, and in from the glass's edge like the highlight.
     fn backdrop(&self, w: f32, (from, to): (crate::cards::Rgb, crate::cards::Rgb)) -> Result<()> {
@@ -318,6 +327,9 @@ pub fn rail_cells(ctx: &Ctx, surface: &CompositionDrawingSurface, cells: &[Cell]
     paint(ctx, surface, extent, |p| {
         if let Some(c) = ctx.cfg.widget_look().and_then(|l| crate::cards::win::chips::backdrop(l, ctx.id, None)) {
             p.backdrop(w, c)?;
+        }
+        if let (crate::widgets::WidgetId::Weather, Some(&Detail::Sky(code, day))) = (ctx.id, cells.first().map(|c| &c.detail)) {
+            p.weather_motion(w, code, day)?;
         }
         let ink = p.ink();
         // In the middle of the column, smaller if it's long (and ending in "…" if still too long).

@@ -76,6 +76,9 @@ const TIMER_FACTS: usize = 2;
 /// Looks where the mouse is, in case Windows let the mouse hook go (it does when the app was once
 /// too busy to answer).
 const TIMER_MOUSE: usize = 5;
+/// The next picture of the sky on a weather card, while the panel is open (see `cards::motion`).
+const TIMER_SKY: usize = 6;
+const SKY_MS: u32 = 90;
 const FACTS_EVERY_MS: u32 = 15_000;
 /// Posted once per frame of the display while cards move (see [`crate::frames`]).
 const WM_APP_FRAME: u32 = WM_APP + 42;
@@ -436,6 +439,7 @@ pub fn close() {
         unsafe {
             let _ = KillTimer(h, TIMER_FACTS);
             let _ = KillTimer(h, TIMER_MOUSE);
+            let _ = KillTimer(h, TIMER_SKY);
             SetTimer(h, TIMER_HIDE, crate::morph::close_ms() + 10, None);
         }
     }
@@ -507,6 +511,7 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
             unsafe {
                 SetTimer(c.hwnd, TIMER_FACTS, FACTS_EVERY_MS, None);
                 SetTimer(c.hwnd, TIMER_MOUSE, 50, None);
+                SetTimer(c.hwnd, TIMER_SKY, SKY_MS, None);
             }
         }
         crate::notes::fetch(c.hwnd, WM_APP_NOTES, c.soft);
@@ -1581,6 +1586,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 if GetCursorPos(&mut pt).is_ok() {
                     with(|c| if c.soft && c.open { c.let_through(!c.holds(pt)) });
                 }
+                LRESULT(0)
+            }
+            WM_TIMER if wp.0 == TIMER_SKY => {
+                with(|c| if c.soft && c.open { c.shelf_do(|b, at| b.sky(at)) });
                 LRESULT(0)
             }
             WM_NCHITTEST => match with(|c| if c.soft { (!c.holds(screen_point(lp))).then_some(LRESULT(HTTRANSPARENT as isize)) } else { c.stage.hit_test(lp) }) {

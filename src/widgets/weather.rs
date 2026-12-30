@@ -307,6 +307,8 @@ pub struct WeatherWidget {
     look: Look,
     /// With liquid glass its widgets are glass: so is the panel's card.
     glass: bool,
+    /// The sky is moving behind it (see `cards::motion`), so it's drawn again and again.
+    lively: bool,
     engine: Option<Rc<crate::gfx::Engine>>,
     /// Its parts gliding to their places as it's made wider or narrower.
     flow: super::flow::Flow,
@@ -315,7 +317,7 @@ pub struct WeatherWidget {
 impl Default for WeatherWidget {
     fn default() -> Self {
         WANTED.fetch_add(1, Ordering::Relaxed);
-        WeatherWidget { look: Look::default(), glass: false, engine: None, flow: Default::default() }
+        WeatherWidget { look: Look::default(), glass: false, engine: None, flow: Default::default(), lively: false }
     }
 }
 
@@ -396,6 +398,10 @@ impl Widget for WeatherWidget {
         format!("{}|{:?}|{}|{}|{}|{hint:?}|{:?}|{}", l.city, l.now, l.stale, l.unknown, l.fahrenheit, l.ahead.hours.first().map(|h| &h.name), look.map_or(0, crate::cards::win::chips::face))
     }
 
+    fn lively(&self) -> bool {
+        self.lively
+    }
+
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
         self.engine = Some(ctx.gfx.engine());
         let s = ctx.s;
@@ -413,6 +419,7 @@ impl Widget for WeatherWidget {
             None
         };
         let icon = "\u{1F321}\u{FE0F}";
+        self.lively = message.is_none() && !l.stale && ctx.animate() && crate::cards::motion::now().is_some();
         if ctx.cfg.layout.dock_edge.side() {
             self.flow.reset();
             let value = match message {

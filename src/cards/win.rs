@@ -473,6 +473,13 @@ impl Sheet<'_> {
         self.pen.filter(|_| self.part != Part::Words)
     }
 
+    /// The weather moving behind the words in `r` (see `motion`), cut to corners `round`.
+    fn motion(&self, code: u32, day: bool, r: D2D_RECT_F, round: f32, light: bool) -> Result<()> {
+        let (Some(p), Some(t)) = (self.ground(), crate::cards::motion::now()) else { return Ok(()) };
+        let r = self.down(r);
+        p.rounded(r, round, || crate::cards::motion::weather(p, code, day, r, t, light))
+    }
+
     fn dark(&self) -> bool {
         self.pen.is_none_or(|p| p.dark)
     }
