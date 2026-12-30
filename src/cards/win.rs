@@ -1454,9 +1454,14 @@ impl Panel {
                 }
             }
         }
-        // What it offers, in two low tiles.
-        let y = PAD + row * (SIDE + GAP);
         let (l, r) = (PAD, s.w - PAD);
+        let mut y = PAD + row * (SIDE + GAP);
+        if let Content::Weather(w) = &self.content
+            && w.shown().is_some()
+        {
+            y = s.weather_more(w, l, y - GAP, r)? + GAP;
+        }
+        // What it offers, in two low tiles.
         let note = self.note.as_ref().filter(|_| !matches!(self.content, Content::Nothing));
         let split = if self.open.is_some() || note.is_some() { (l + r) / 2.0 } else { l - GAP / 2.0 };
         let quiet = |s: &mut Sheet, area: D2D_RECT_F, glyph: &str, words: &str, id: usize| -> Result<()> {
