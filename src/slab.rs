@@ -125,7 +125,7 @@ pub fn body(c: &Compositor, piece: &ContainerVisual, copy: &Visual, place: &Plac
 fn squeezed(c: &Compositor, q: &CompositionObject, from: &CompositionVisualSurface, bevel: &Bevel, out: f32, down: bool) -> Result<CompositionVisualSurface> {
     let refs = [("q", q)];
     let size = if down { format!("Vector2(Max(q.Size.X + {}, 1), Max(q.Size.Y, 1))", 2.0 * out) } else { "Vector2(Max(q.Size.X, 1), Max(q.Size.Y, 1))".into() };
-    let (axis, near, vector) = if down { ("Y", "TopInset", (0.0, 1.0)) } else { ("X", "LeftInset", (1.0, 0.0)) };
+    let (axis, near, past, vector) = if down { ("Y", "TopInset", "BottomInset", (0.0, 1.0)) } else { ("X", "LeftInset", "RightInset", (1.0, 0.0)) };
     let holder = c.CreateContainerVisual()?;
     animate(c, &holder.cast()?, "Size", &size, &refs)?;
     let kids = holder.Children()?;
@@ -143,8 +143,8 @@ fn squeezed(c: &Compositor, q: &CompositionObject, from: &CompositionVisualSurfa
         Ok((strip, clip))
     };
     let strips = bevel.strips();
-    // From the near edge inwards, each over the rest of the one before (so no seam can show), and
-    // the middle, as it is.
+    // From the near edge inwards, each over the last pixel of the one before (so no seam can show,
+    // and hardly anything is drawn twice), and the middle, as it is.
     let middle = ([bevel.band, bevel.band + 1.0], [bevel.band, bevel.band + 1.0]);
     for (to, of) in strips.iter().chain([&middle]) {
         let k = (to[1] - to[0]) / (of[1] - of[0]);
@@ -152,6 +152,9 @@ fn squeezed(c: &Compositor, q: &CompositionObject, from: &CompositionVisualSurfa
         let at = to[0] - k * (of[0] + out);
         strip.SetOffset(Vector3 { X: at * vector.0, Y: at * vector.1, Z: 0.0 })?;
         if down { clip.SetTopInset(of[0] + out)? } else { clip.SetLeftInset(of[0] + out)? }
+        if to[0] < bevel.band {
+            animate(c, &clip.cast()?, past, &format!("Max(q.Size.{axis} + {}, 0)", out - of[1] - 1.0 / k), &refs)?;
+        }
     }
     // The far edge, outwards.
     for (to, of) in strips.iter().rev() {
