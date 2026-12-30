@@ -1236,15 +1236,17 @@ fn check_health() {
     // Liquid glass whose screen copy couldn't start again (Windows refused it for a moment):
     // try again.
     for_each_dock(|d| d.check_capture());
-    // Glass drawn while the screen was still coming up after starting or waking can be black:
-    // a fresh copy of the screen then (a few times at most), and everything drawn again.
+    // A glass edge drawn while the screen was still coming up after starting or waking can come
+    // out black. It's held back (plain glass shows), and here gets a fresh copy of the screen (a
+    // few times at most) and is drawn again.
     static RENEWED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    if !lens::take_black() {
+    let black = lens::take_black();
+    if !black {
         RENEWED.store(0, Ordering::Relaxed);
     } else if RENEWED.fetch_add(1, Ordering::Relaxed) < 3 {
         for_each_dock(|d| d.renew_capture());
     }
-    lens::settle_in();
+    lens::settle_in(black);
     keep_a_dock();
     if let Some(reason) = health::take_wanted() {
         REPAIR_FOR_CLOAK.store(reason == CLOAK_TROUBLE, Ordering::Relaxed);

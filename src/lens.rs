@@ -199,6 +199,8 @@ struct Piece {
     /// Something changed behind it since its picture was drawn, and when that was.
     due: Cell<bool>,
     at_time: Cell<Instant>,
+    /// When its picture was last seen not to be black, while the dock was settling in.
+    looked: Cell<Option<Instant>>,
     /// Its surface's size and the nine-grid's insets, as last set.
     size: Cell<(u32, u32)>,
     insets: Cell<(f32, f32)>,
@@ -283,6 +285,7 @@ pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisu
             born: Instant::now(),
             due: Cell::new(false),
             at_time: Cell::new(Instant::now()),
+            looked: Cell::new(None),
             size: Cell::new((0, 0)),
             insets: Cell::new((-1.0, -1.0)),
         })
@@ -491,11 +494,14 @@ pub fn woke() {
     if let Ok(mut at) = SETTLING.lock() {
         *at = Some(Instant::now());
     }
+    // (Pictures from before may give way to black ones: each is looked at again.)
+    PIECES.with(|p| p.borrow().iter().for_each(|p| p.looked.set(None)));
 }
 
-/// Called every few seconds: while settling in, every picture is drawn afresh.
-pub fn settle_in() {
-    if settling().is_some() {
+/// Called every few seconds: while settling in, every picture is drawn afresh. `black`: one was
+/// held back since the last call, so it's drawn again even if settling in has just ended.
+pub fn settle_in(black: bool) {
+    if black || settling().is_some() {
         // (Due, not stale: a stale picture would fade in anew, which shows.)
         PIECES.with(|p| p.borrow().iter().for_each(|p| p.due.set(true)));
         crate::liquid::nudge();
@@ -507,21 +513,21 @@ pub fn take_black() -> bool {
     BLACK.swap(false, Ordering::Relaxed)
 }
 
-/// While settling in, notes an edge that came out black (and says so in the log).
-fn note_black(device: &ID3D11Device, texture: &ID3D11Texture2D, size: (u32, u32)) {
-    thread_local! {
-        static LOOKED: Cell<Option<Instant>> = const { Cell::new(None) };
+/// While settling in: whether `piece`'s new picture is black where it shows, and so isn't to be
+/// put up. (A truly black wallpaper reads the same: the plain glass shown instead is black there
+/// too, and after two minutes the picture goes up as it is.)
+fn came_out_black(device: &ID3D11Device, texture: &ID3D11Texture2D, size: (u32, u32), piece: &Piece) -> bool {
+    let Some(age) = settling() else { return false };
+    // (Reading waits for the graphics card: a picture seen to be right is trusted for a second.)
+    if piece.looked.get().is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+        return false;
     }
-    let Some(age) = settling() else { return };
-    // (Waiting for the graphics card: no oftener than this.)
-    if BLACK.load(Ordering::Relaxed) || LOOKED.get().is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
-        return;
+    let black = read_back(device, texture, size).is_ok_and(|pixels| black_edge(&pixels));
+    piece.looked.set((!black).then(Instant::now));
+    if black && !BLACK.swap(true, Ordering::Relaxed) {
+        crate::health::log(&format!("liquid glass: an edge came out black, {} s after starting or waking", age.as_secs()));
     }
-    LOOKED.set(Some(Instant::now()));
-    if read_back(device, texture, size).is_ok_and(|pixels| black_edge(&pixels)) {
-        BLACK.store(true, Ordering::Relaxed);
-        crate::health::log(&format!("liquid glass: an edge was drawn black, {} s after starting or waking", age.as_secs()));
-    }
+    black
 }
 
 /// Whether the parts of a picture (BGRA) that show are all but black.
@@ -751,9 +757,20 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
             waiting = true;
             continue;
         }
-        if let Err(e) = draw(device, screen.texture, &piece, under, mirrored, look) {
-            crate::health::log(&format!("liquid glass: a lens couldn't be drawn: {}", e.message()));
-            return false;
+        match draw(device, screen.texture, &piece, under, mirrored, look) {
+            Ok(true) => {}
+            // Black: plain glass for now, and the bend comes once there's a picture.
+            Ok(false) => {
+                piece.forget();
+                piece.painted.set(Some((under, look)));
+                piece.due.set(false);
+                piece.at_time.set(Instant::now());
+                continue;
+            }
+            Err(e) => {
+                crate::health::log(&format!("liquid glass: a lens couldn't be drawn: {}", e.message()));
+                return false;
+            }
         }
         if let Some(drawn_for) = &piece.drawn_for {
             // (In the window's own pixels, as it was asked to rest there.)
@@ -767,7 +784,7 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
             let _ = drawn_for.InsertScalar(&HSTRING::from("Y"), at[1]);
         }
         // (Not when only what's behind it changed.)
-        if painted.is_none_or(|(was, _)| was != under) {
+        if painted.is_none_or(|(was, _)| was != under) || piece.drawn.get().is_none() {
             piece.fade_in();
         }
         piece.painted.set(Some((under, look)));
@@ -1052,7 +1069,8 @@ impl Gpu {
 }
 
 /// Draws `piece`'s picture of what's in `screen` under it, and puts it on its surface.
-fn draw(device: &ID3D11Device, screen: &ID3D11Texture2D, piece: &Piece, under: [i32; 4], mirrored: bool, look: Look) -> Result<()> {
+/// False: it came out black and wasn't put there (see [`came_out_black`]).
+fn draw(device: &ID3D11Device, screen: &ID3D11Texture2D, piece: &Piece, under: [i32; 4], mirrored: bool, look: Look) -> Result<bool> {
     let (w, h) = (under[2] as f32, under[3] as f32);
     let o = optics(piece.kind, look, piece.radius, w, h, piece.s);
     let m = margin(piece.kind, piece.s);
@@ -1063,7 +1081,9 @@ fn draw(device: &ID3D11Device, screen: &ID3D11Texture2D, piece: &Piece, under: [
         }
         g.as_mut().ok_or_else(|| Error::from(E_FAIL))?.render(screen, under, m as i32, &o, piece.s, mirrored)
     })?;
-    note_black(device, &picture.texture, size);
+    if came_out_black(device, &picture.texture, size, piece) {
+        return Ok(false);
+    }
     // (Both only when they change: each is work for Windows, on every picture otherwise.)
     if piece.size.get() != size {
         piece.surface.Resize(windows::Graphics::SizeInt32 { Width: size.0 as i32, Height: size.1 as i32 })?;
@@ -1094,7 +1114,7 @@ fn draw(device: &ID3D11Device, screen: &ID3D11Texture2D, piece: &Piece, under: [
             ctx.Flush(None, None)
         })();
         drawing.end()?;
-        done
+        done.map(|()| true)
     }
 }
 
