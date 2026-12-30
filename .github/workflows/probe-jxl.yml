@@ -32,9 +32,15 @@ jobs:
             Get-Content .probe/helper.rs | Add-Content ../app/src/jxl.rs
           }
           Set-Location ../app
+          $rel = 'target/release'
+          if ('${{ matrix.os }}' -eq 'windows-11-arm') {
+            rustup target add x86_64-pc-windows-msvc
+            $env:CARGO_BUILD_TARGET = 'x86_64-pc-windows-msvc'
+            $rel = 'target/x86_64-pc-windows-msvc/release'
+          }
           if ('${{ matrix.build }}' -eq 'new') {
             cargo build --locked --release
-            $env:PROBE_EXE = (Resolve-Path target/release/not-another-dock.exe).Path
+            $env:PROBE_EXE = (Resolve-Path "$rel/not-another-dock.exe").Path
           }
           $log = cargo test --locked probe -- --nocapture --test-threads=1 2>&1 | Out-String
           Write-Host $log
