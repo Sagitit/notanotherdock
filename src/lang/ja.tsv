@@ -224,6 +224,7 @@ Click to see why	クリックして理由を表示
 Board	ボード
 Flyouts	フライアウト
 Tiles	タイル
+Soft	ソフト
 Settings changed elsewhere. Reloaded the file. Please repeat your change.	別の場所で設定が変更されたため再読み込みしました。もう一度変更してください。
 Not Another Dock couldn't save the settings.\n\n{}\n{error}	Not Another Dock は設定を保存できませんでした。\n\n{}\n{error}
 Auto-hide dock	ドックを自動的に隠す

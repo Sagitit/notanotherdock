@@ -1314,6 +1314,22 @@ fn liquid_glass_has_looks_of_its_own_only_in_a_dock_at_the_bottom() {
 }
 
 #[test]
+fn another_background_can_choose_liquid_glass_widgets() {
+    let mut cfg = crate::config::Config::default();
+    cfg.appearance.background_color = "system".into();
+    cfg.widgets.widget_style = "soft".into();
+    // Always in colour, whatever was chosen under liquid glass.
+    cfg.widgets.liquid_widgets = "glass".into();
+    assert_eq!((cfg.widget_look(), cfg.dock_look()), (None, Some(Look::Soft)));
+    cfg.layout.dock_edge = crate::config::Edge::Left;
+    assert_eq!(cfg.dock_look(), None);
+    // Liquid glass keeps its own colour or glass choice.
+    cfg.layout.dock_edge = crate::config::Edge::Bottom;
+    cfg.appearance.background_color = "liquid".into();
+    assert_eq!(cfg.dock_look(), Some(Look::SoftGlass));
+}
+
+#[test]
 fn a_soft_widget_never_needs_more_room_to_say_less() {
     let m = |t: &str, size: f32, _: i32| t.chars().count() as f32 * size * 0.55;
     let share = |label: &str| Share { label: label.into(), value: "34%".into(), full: 0.34 };

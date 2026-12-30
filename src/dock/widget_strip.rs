@@ -1342,7 +1342,7 @@ impl Dock {
     fn panel_pressed(&mut self, id: usize) -> Option<Vec<crate::menu::Entry>> {
         use crate::cards::win::{PICK, PICKS, play_part};
         let i = LIST_WIDGET.with(|l| l.get())?;
-        let part = play_part(id).or_else(|| crate::topbar::play_part(id).filter(|_| self.cfg.glass().liquid));
+        let part = play_part(id).or_else(|| crate::topbar::play_part(id).filter(|_| self.cfg.widget_look().is_none()));
         if let Some(part) = part {
             self.strip.slots.get_mut(i)?.widget.click(part);
         } else if (PICK..PICK + PICKS).contains(&id) {
@@ -1447,9 +1447,9 @@ impl Dock {
         true
     }
 
-    /// A right-click offers a widget's three sizes (liquid glass; dragging its edge works too).
+    /// A right-click offers a widget's three sizes (liquid glass's widgets; dragging its edge works too).
     pub(super) fn sizes(&self) -> bool {
-        self.cfg.glass().liquid && !self.cfg.layout.dock_edge.side()
+        self.cfg.widget_look().is_none() && !self.cfg.layout.dock_edge.side()
     }
 
     /// How wide (pixels) each of the three is.

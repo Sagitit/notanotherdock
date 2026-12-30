@@ -780,7 +780,7 @@ impl View<'_> {
                 }
             })).chain((c.glass().liquid || crate::widgets::on_desktop(c, crate::cards::tile::Kind::Clock)).then(|| self.clock_card())).collect(),
             // (Liquid glass draws them its own way.)
-            sections: c.widget_look().map(|_| Section {
+            sections: (!c.glass().liquid).then(|| Section {
                 header: Some(crate::lang::t("Widget style")),
                 rows: vec![row("widget_style", "\u{E790}", crate::lang::t("Widget style"), crate::lang::t("How the widgets look in the dock, and what opens when you click one"), Choice(crate::config::WidgetStyle::ALL.iter().map(|s| (s.1.to_string(), crate::lang::t(s.2).to_string())).collect()))],
             }).or_else(|| (c.bar() || !c.layout.dock_edge.side()).then(|| Section {
