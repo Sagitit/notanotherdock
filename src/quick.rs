@@ -1369,8 +1369,6 @@ impl Quick {
     fn layout_from(&mut self, old: Option<RECT>) -> bool {
         self.soft = crate::settings::soft_look();
         self.sliders = self.wanted_sliders();
-        let have = self.sliders.iter().filter(|s| matches!(s, Slider::Brightness(_))).count();
-        let may_come = self.displays().len().saturating_sub(have);
         unsafe {
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             if !GetMonitorInfoW(MonitorFromRect(&self.zone, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
@@ -1403,18 +1401,10 @@ impl Quick {
                 let left = if crate::lang::rtl() { screen.left } else { screen.right - w };
                 panel = RECT { left, top, right: left + w, bottom: top + h };
             }
-            let spare = (self.slider_h() * may_come as f32 * s).round() as i32;
-            // And room for the "Add" section to open in without moving the window.
-            let adding = (self.add_h() * (1.0 - self.add_open) * s).round() as i32;
-            // While editing, also room for rows that resizing adds: a window that moves mid-drag
-            // shows a frame out of place. (A carried control has a window of its own.)
-            let grow = if self.soft && self.editing { (soft::STEP * 4.0 * s) as i32 } else { 0 };
-            let room = if crate::dock::opens_down(self.zone, self.dock_top, screen) {
-                RECT { bottom: panel.bottom + spare + adding + grow, ..panel }
-            } else {
-                // (Below too: a held corner can be pulled past the panel.)
-                RECT { top: panel.top - spare - adding - grow, bottom: panel.bottom + grow, ..panel }
-            };
+            // The window is as tall as the screen for as long as it's open, and only what's in it
+            // moves: Windows moves a window at once but its picture a frame later, so a panel
+            // whose window grew with it showed for one frame far from its place.
+            let room = RECT { top: screen.top, bottom: screen.bottom, ..panel };
             // Reserve both ends before drawing. A short final window would cut off the first frame.
             let bounds = old.map_or(panel, |r| envelope(r, panel));
             let room = envelope(room, bounds);
@@ -2930,6 +2920,35 @@ mod tile_tests {
         panel.toggle_editing();
         panel.relayout();
         assert_eq!(panel.s, normal_scale);
+        let _ = unsafe { DestroyWindow(panel.hwnd) };
+    }
+
+    #[test]
+    #[ignore = "requires a Windows desktop compositor"]
+    fn the_window_stays_where_it_is_while_the_panel_grows_and_shrinks() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let engine = Engine::new().unwrap();
+        let mut panel = create(&engine).unwrap();
+        place_test_panel(&mut panel, 900);
+        panel.tiles = vec![Tile::Wifi, Tile::Mute];
+        panel.layout();
+        let window = |p: &Quick| {
+            let mut r = RECT::default();
+            unsafe { GetWindowRect(p.hwnd, &mut r) }.unwrap();
+            (r.left, r.top, r.right, r.bottom)
+        };
+        let at = window(&panel);
+        for _ in 0..2 {
+            panel.toggle_editing();
+            panel.relayout();
+            assert_eq!(window(&panel), at);
+        }
+        // More rows of controls make it taller, fewer shorter.
+        let tall = panel.stage.panel();
+        panel.tiles = vec![Tile::Wifi, Tile::Mute, Tile::PowerMode, Tile::Wifi, Tile::Mute, Tile::PowerMode, Tile::Wifi, Tile::Mute, Tile::PowerMode];
+        panel.relayout();
+        assert!(panel.stage.panel().top < tall.top);
+        assert_eq!(window(&panel), at);
         let _ = unsafe { DestroyWindow(panel.hwnd) };
     }
 
