@@ -452,21 +452,22 @@ impl Widget for BatteryWidget {
         };
         if ctx.cfg.layout.dock_edge.side() {
             self.flow.reset();
-            // (The next one shows too once there's a second row.)
-            self.scrolls = devices.len() > 1 + usize::from(super::paint::rail_extra(ctx) >= 2);
+            // (Each on show in its own cell, all laid out alike.)
             self.first %= devices.len().max(1);
-            self.shown = devices.len().min(1);
-            if let Some(d) = devices.get(self.first) {
-                let value = format!("{}{}%", if d.charging { "+" } else { "" }, d.percent);
-                let colour = if d.charging { super::fizz::colour(d.percent, (0.24, 0.80, 0.45)) } else if d.percent <= 20 {
-                    (1., 0.35, 0.28)
-                } else if ctx.light { (0.08, 0.31, 0.70) } else { (0.55, 0.84, 1.) };
-                let state = if d.charging { crate::lang::t("Charging") } else if d.percent <= 20 { crate::lang::t("Low") } else { crate::lang::t("In use") };
-                let next = &devices[(self.first + 1) % devices.len()];
-                let pct = format!("{}%", next.percent);
-                let second = if devices.len() > 1 { (next.name.as_str(), pct.as_str()) } else { (crate::lang::t("Power"), state) };
-                return super::paint::rail_details(ctx, surface, glyph(d.kind), Face::Icon, &value, self.first,
-                    super::paint::Detail::Meter(d.percent as f32 / 100., colour), &[(crate::lang::t("Device"), &d.name), second]);
+            self.shown = devices.len().min(1 + super::paint::rail_extra(ctx));
+            self.scrolls = devices.len() > self.shown;
+            if !devices.is_empty() {
+                let readings: Vec<_> = (0..devices.len().min(3)).map(|k| {
+                    let d = &devices[(self.first + k) % devices.len()];
+                    let colour = if d.charging { super::fizz::colour(d.percent, (0.24, 0.80, 0.45)) } else if d.percent <= 20 {
+                        (1., 0.35, 0.28)
+                    } else if ctx.light { (0.08, 0.31, 0.70) } else { (0.55, 0.84, 1.) };
+                    (glyph(d.kind), format!("{}{}%", if d.charging { "+" } else { "" }, d.percent), d.percent as f32 / 100., colour)
+                }).collect();
+                let cells: Vec<_> = readings.iter().map(|(sign, value, frac, colour)| super::paint::Cell {
+                    top: sign, face: Face::Icon, value, detail: super::paint::Detail::Meter(*frac, *colour),
+                }).collect();
+                return super::paint::rail_cells(ctx, surface, &cells, self.first);
             }
             return super::paint::rail_tile(ctx, surface, crate::lang::t("Battery"), Face::Text, if self.devices.is_none() { "…" } else { crate::lang::t("None") }, 0);
         }

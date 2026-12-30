@@ -270,16 +270,33 @@ impl Paint<'_> {
     }
 }
 
-/// A rail cell uses the full dock thickness. The icon, measurement and
-/// optional third line have independent sizes, even for long numbers.
+/// What stands in one cell of a side dock's widget, round its reading. A widget there is a column
+/// of cells laid out alike: a sign or short name on top, the reading under it, and one more thing.
 pub enum Detail<'a> {
     Plain,
     Meter(f32, (f32, f32, f32)),
     Change(&'a str, (f32, f32, f32)),
-    /// The weather's sign in place of the icon.
+    /// The weather's sign in place of the name.
     Sky(u32, bool),
+    /// The provider's logo in place of the name, with the name beside it, and its bar.
     Quota(Option<&'a (Vec<u8>, u32, u32)>, Option<f32>, (f32, f32, f32)),
+    /// Two lines of the same size in place of a name and a reading (the reading may be empty).
+    Pair,
 }
+
+pub struct Cell<'a> {
+    pub top: &'a str,
+    pub face: Face,
+    pub value: &'a str,
+    pub detail: Detail<'a>,
+}
+
+/// A cell's height and the room above and below a column of them, in 70ths of the dock's
+/// thickness (one cell and both margins make a square).
+const CELL: f32 = 58.;
+const MARGIN: f32 = 6.;
+/// The room for words across the 70: clear of the card's edge and its round corners.
+const ACROSS: f32 = 52.;
 
 pub fn rail_tile(ctx: &Ctx, surface: &CompositionDrawingSurface, top: &str, face: Face,
                  value: &str, page: usize) -> Result<super::Drawn> {
@@ -288,67 +305,73 @@ pub fn rail_tile(ctx: &Ctx, surface: &CompositionDrawingSurface, top: &str, face
 
 pub fn rail_card(ctx: &Ctx, surface: &CompositionDrawingSurface, top: &str, face: Face,
                  value: &str, page: usize, detail: Detail) -> Result<super::Drawn> {
-    rail_details(ctx, surface, top, face, value, page, detail, &[])
+    rail_cells(ctx, surface, &[Cell { top, face, value, detail }], page)
 }
 
-pub fn rail_details(ctx: &Ctx, surface: &CompositionDrawingSurface, top: &str, face: Face,
-                    value: &str, page: usize, detail: Detail, rows: &[(&str, &str)]) -> Result<super::Drawn> {
+/// Draws as many of `cells` (up to three) as the widget has been made tall enough for.
+pub fn rail_cells(ctx: &Ctx, surface: &CompositionDrawingSurface, cells: &[Cell], page: usize) -> Result<super::Drawn> {
     let w = ctx.h;
     let s = w / 70.;
-    let levels = rows.len().min(2);
-    let extra = (ctx.preferred_form.unwrap_or(1).saturating_sub(1) as usize).min(levels);
-    let step = 36. * s;
-    let extent = w + extra as f32 * step;
+    let most = cells.len().clamp(1, 3);
+    let shown = (1 + rail_extra(ctx)).min(most);
+    let extent = (2. * MARGIN + shown as f32 * CELL) * s;
     paint(ctx, surface, extent, |p| {
         if let Some(c) = ctx.cfg.widget_look().and_then(|l| crate::cards::win::chips::backdrop(l, ctx.id, None)) {
             p.backdrop(w, c)?;
         }
+        let ink = p.ink();
+        // In the middle of the column, smaller if it's long (and ending in "…" if still too long).
         let line = |text: &str, face, mid: f32, size: f32, alpha, colour| -> Result<()> {
             let size = size * s;
             let width = measure(ctx, text, face, size);
-            let fit = ((w - 12. * s) / width.max(1.)).clamp(0.70, 1.);
-            let left = ((w - width * fit) / 2.).max(6. * s);
-            p.text(text, left, mid * s, w - 4. * s, face, size * fit, colour, alpha)?;
+            let k = (ACROSS * s / width.max(1.)).clamp(0.6, 1.);
+            let left = (w - (width * k).min(ACROSS * s)) / 2.;
+            p.text(text, left, mid * s, left + ACROSS.min(width * k / s + 1.) * s, face, size * k, colour, alpha)?;
             Ok(())
         };
-        let ink = p.ink();
-        for (i, &(label, reading)) in rows.iter().take(extra).enumerate() {
-            let y = 70. + i as f32 * 36.;
-            p.round(11.*s, (y-4.)*s, w-11.*s, (y-3.)*s, 0.5*s, ink, 0.18)?;
-            line(label, Face::Bold, y + 5., 12.5, 0.91, ink)?;
-            line(reading, Face::Bold, y + 20., 14., 1., ink)?;
-        }
-        if let Detail::Change(delta, colour) = detail {
-            line(top, Face::Bold, 16., 13., 0.86, ink)?;
-            line(value, Face::Bold, 34., 16., 1., ink)?;
-            return line(delta, Face::Bold, 52., 13., 1., colour);
-        }
-        let meter = match detail {
-            Detail::Meter(frac, colour) | Detail::Quota(_, Some(frac), colour) => Some((frac, colour)),
-            _ => None,
-        };
-        let top_y = if meter.is_some() { 20. } else { 22. };
-        if let Detail::Sky(code, day) = detail {
-            p.sign(code, day, w / 2., top_y * s, 32. * s, 1.)?;
-        } else if let Detail::Quota(Some(logo), _, _) = detail {
-            let size = 12. * s;
-            let tw = measure(ctx, top, Face::Bold, size).min(30. * s);
-            let x = (w - 26. * s - tw) / 2.;
-            p.image(logo, x, (top_y - 10.5) * s, 21. * s, 4. * s)?;
-            p.text(top, x + 26. * s, top_y * s, w - 4. * s, Face::Bold, size, ink, 0.88)?;
-        } else {
-            let size = match face { Face::Emoji => 25., Face::Icon => 21., _ => 14. };
-            line(top, face, top_y, size, 0.96, ink)?;
-        }
-        let value_y = if meter.is_some() { 42. } else { 47. };
-        line(value, Face::Bold, value_y, 18., 1., ink)?;
-        if let Some((frac, colour)) = meter {
-            p.centered_bar(14. * s, 57. * s, 42. * s, frac, colour, 1.)?;
+        for (i, cell) in cells.iter().take(shown).enumerate() {
+            let y = MARGIN + i as f32 * CELL;
+            if i > 0 {
+                p.round(17. * s, y * s, w - 17. * s, (y + 1.) * s, 0.5 * s, ink, 0.18)?;
+            }
+            // (Without something under it, the name and reading sit in the middle of the cell.)
+            let y = if matches!(cell.detail, Detail::Plain) { y + 5. } else { y };
+            match cell.detail {
+                Detail::Pair if cell.value.is_empty() => line(cell.top, cell.face, y + 29., 15., 1., ink)?,
+                Detail::Pair => {
+                    line(cell.top, cell.face, y + 21., 15., 1., ink)?;
+                    line(cell.value, cell.face, y + 39., 15., 1., ink)?;
+                }
+                _ => {
+                    match cell.detail {
+                        Detail::Sky(code, day) => p.sign(code, day, w / 2., (y + 17.) * s, 28. * s, 1.)?,
+                        Detail::Quota(Some(logo), _, _) => {
+                            let size = 12. * s;
+                            let across = measure(ctx, cell.top, Face::Bold, size).min(28. * s);
+                            let x = (w - 20. * s - across) / 2.;
+                            p.image(logo, x, (y + 7.) * s, 17. * s, 3. * s)?;
+                            p.text(cell.top, x + 20. * s, (y + 15.) * s, x + 21. * s + across, Face::Bold, size, ink, 0.9)?;
+                        }
+                        _ => {
+                            let size = match cell.face { Face::Emoji => 22., Face::Icon => 21., _ => 13. };
+                            line(cell.top, cell.face, y + 16., size, 0.92, ink)?;
+                        }
+                    }
+                    line(cell.value, Face::Bold, y + 37., 18., 1., ink)?;
+                    match cell.detail {
+                        Detail::Meter(frac, colour) | Detail::Quota(_, Some(frac), colour) => {
+                            p.centered_bar(14. * s, (y + 51.) * s, 42. * s, frac, colour, 1.)?;
+                        }
+                        Detail::Change(delta, colour) => line(delta, Face::Bold, y + 51., 12., 1., colour)?,
+                        _ => {}
+                    }
+                }
+            }
         }
         Ok(())
     })?;
-    Ok(super::Drawn { w: extent, zones: vec![[0., extent]], min: w, max: w + levels as f32 * step,
-        form: extra as u8 + 1, page: page as u32, ..Default::default() })
+    Ok(super::Drawn { w: extent, zones: vec![[0., extent]], min: w, max: (2. * MARGIN + most as f32 * CELL) * s,
+        form: shown as u8, page: page as u32, ..Default::default() })
 }
 
 /// How many rows under its reading a side dock's widget has been made tall enough for.

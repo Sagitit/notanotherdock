@@ -417,22 +417,18 @@ impl Widget for ResourcesWidget {
             self.flow.reset();
             self.scrolls = self.items.len() > 1 + super::paint::rail_extra(ctx);
             self.first %= self.items.len().max(1);
-            if let Some(it) = self.items.get(self.first) {
+            if !self.items.is_empty() {
                 let colour = if ctx.light { (0.08, 0.31, 0.70) } else { (0.55, 0.84, 1.) };
-                let detail = it.frac.map_or(super::paint::Detail::Plain, |f| super::paint::Detail::Meter(f, colour));
                 let label = |item: &Item| match item.icon {
                     '\u{E950}' => "CPU", '\u{E964}' => "RAM", '\u{E7F4}' => "GPU",
                     '\u{E896}' => crate::lang::t("Down"), _ => crate::lang::t("Up"),
                 };
-                let available = it.frac.map(|v| format!("{:.0}%", 100. * (1. - v))).unwrap_or_default();
-                let mut rows = Vec::new();
-                for offset in 1..self.items.len().min(3) {
-                    let other = &self.items[(self.first + offset) % self.items.len()];
-                    rows.push((label(other), other.value.as_str()));
-                }
-                if rows.is_empty() { rows.push(("Counter", label(it))); }
-                if rows.len() < 2 && it.frac.is_some() { rows.push((crate::lang::t("Free"), available.as_str())); }
-                return super::paint::rail_details(ctx, surface, &it.icon.to_string(), Face::Icon, &it.value, self.first, detail, &rows);
+                let cells: Vec<_> = (0..self.items.len().min(3)).map(|k| {
+                    let it = &self.items[(self.first + k) % self.items.len()];
+                    let detail = it.frac.map_or(super::paint::Detail::Plain, |f| super::paint::Detail::Meter(f, colour));
+                    super::paint::Cell { top: label(it), face: Face::Bold, value: &it.value, detail }
+                }).collect();
+                return super::paint::rail_cells(ctx, surface, &cells, self.first);
             }
             return super::paint::rail_tile(ctx, surface, crate::lang::t("System"), Face::Text, "—", 0);
         }

@@ -165,24 +165,26 @@ impl Widget for UsageWidget {
         let labels: [_; PERIODS.len()] = std::array::from_fn(|i| quota_label(i, windows[i]));
         let selected = compact_page(self.page, &windows);
         if ctx.cfg.layout.dock_edge.side() {
-            let value = windows[selected].map_or_else(|| "N/A".into(), |w| percentage(w.used));
-            let period = match labels[selected].as_ref() {
-                "5-hour" => "5h",
-                "Weekly" => "7d",
-                other => other,
-            };
-            let label = format!("{} {}", self.name(), period);
-            let heading = if self.logo.is_some() { period } else { &label };
-            let used = windows[selected].map(|w| w.used as f32 / 100.);
             let other = 1 - selected;
-            // (Both on show from the second row, or there's no other to show.)
-            self.wide = windows[other].is_none() || super::paint::rail_extra(ctx) >= 2;
-            let pct = windows[other].map(|w| percentage(w.used)).unwrap_or_else(|| "N/A".into());
-            let first = (crate::lang::t("Provider"), self.name());
-            let second = if windows[other].is_some() { (labels[other].as_ref(), pct.as_str()) }
-                else { (crate::lang::t("Status"), if used.is_some() { crate::lang::t("In use") } else { crate::lang::t("No data") }) };
-            return super::paint::rail_details(ctx, surface, heading, Face::Bold, &value, selected,
-                super::paint::Detail::Quota(self.logo.as_deref(), used, usage_accent(ctx.light)), &[first, second]);
+            // (Both on show from the second cell, or there's no other to show.)
+            self.wide = windows[other].is_none() || super::paint::rail_extra(ctx) >= 1;
+            let readings: Vec<_> = [selected, other].into_iter()
+                .filter(|&i| i == selected || windows[i].is_some())
+                .map(|i| {
+                    let period = match labels[i].as_ref() {
+                        "5-hour" => "5h",
+                        "Weekly" => "7d",
+                        other => other,
+                    };
+                    // (Without a logo to say whose it is, the name does.)
+                    let heading = if self.logo.is_some() { period.to_string() } else { format!("{} {period}", self.name()) };
+                    (heading, windows[i].map_or_else(|| "N/A".into(), |w| percentage(w.used)), windows[i].map(|w| w.used as f32 / 100.))
+                }).collect();
+            let cells: Vec<_> = readings.iter().map(|(heading, value, used)| super::paint::Cell {
+                top: heading, face: Face::Bold, value,
+                detail: super::paint::Detail::Quota(self.logo.as_deref(), *used, usage_accent(ctx.light)),
+            }).collect();
+            return super::paint::rail_cells(ctx, surface, &cells, selected);
         }
         if let Some(look) = ctx.cfg.dock_look() {
             use crate::cards::win::chips;

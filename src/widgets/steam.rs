@@ -640,8 +640,12 @@ impl Widget for SteamWidget {
                 super::paint::Detail::Meter(first.frac, (0.40, 0.65, 1.0))
             } else { super::paint::Detail::Plain };
             let rate = if first.speed > 0 { format!("{}/s", super::files::size_text(first.speed)) } else { crate::lang::t("Waiting").into() };
-            return super::paint::rail_details(ctx, surface, "\u{E896}", Face::Icon, &status, 0, detail,
-                &[(crate::lang::t("Download"), &first.name), (crate::lang::t("Speed"), &rate)]);
+            use super::paint::{Cell, Detail};
+            let (amount, unit) = rate.split_once(' ').unwrap_or((&rate, ""));
+            return super::paint::rail_cells(ctx, surface, &[
+                Cell { top: "\u{E896}", face: Face::Icon, value: &status, detail },
+                Cell { top: amount, face: Face::Bold, value: unit, detail: Detail::Pair },
+            ], 0);
         }
         if let Some(look) = ctx.cfg.dock_look() {
             use crate::cards::win::chips;

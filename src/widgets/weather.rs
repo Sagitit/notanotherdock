@@ -423,8 +423,17 @@ impl Widget for WeatherWidget {
             };
             if l.now.is_none() { return super::paint::rail_tile(ctx, surface, icon, Face::Emoji, value, 0); }
             let sky = l.now.map_or(super::paint::Detail::Plain, |w| super::paint::Detail::Sky(w.code, w.is_day));
-            return super::paint::rail_details(ctx, surface, "", Face::Text, value, 0, sky,
-                &[(&l.city, &word), (crate::lang::t("High / low"), &range)]);
+            use super::paint::{Cell, Detail};
+            let Some((high, low)) = l.now.map(|w| (format!("\u{2191} {}", degrees(w.high)), format!("\u{2193} {}", degrees(w.low)))) else {
+                return super::paint::rail_tile(ctx, surface, icon, Face::Emoji, value, 0);
+            };
+            // (The words for the sky on two lines: on one they'd be too small to read.)
+            let (first, rest) = two_lines(&word);
+            return super::paint::rail_cells(ctx, surface, &[
+                Cell { top: "", face: Face::Text, value, detail: sky },
+                Cell { top: &high, face: Face::Bold, value: &low, detail: Detail::Pair },
+                Cell { top: first, face: Face::Bold, value: rest, detail: Detail::Pair },
+            ], 0);
         }
         if let (Some(look), Some(now), None) = (ctx.cfg.dock_look(), l.now, message) {
             use crate::cards::win::{chips, next_change};
@@ -569,6 +578,22 @@ impl Widget for WeatherWidget {
         }
         t
     }
+}
+
+/// The words split near their middle, for a narrow column.
+fn two_lines(words: &str) -> (&str, &str) {
+    let middle = words.len() / 2;
+    match words.match_indices(' ').min_by_key(|(at, _)| at.abs_diff(middle)) {
+        Some((at, _)) => (&words[..at], &words[at + 1..]),
+        None => (words, ""),
+    }
+}
+
+#[test]
+fn a_skys_words_split_near_the_middle() {
+    assert_eq!(two_lines("Mostly clear"), ("Mostly", "clear"));
+    assert_eq!(two_lines("Light freezing rain"), ("Light", "freezing rain"));
+    assert_eq!(two_lines("Fog"), ("Fog", ""));
 }
 
 #[cfg(test)]

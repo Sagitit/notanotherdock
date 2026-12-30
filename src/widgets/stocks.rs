@@ -363,22 +363,21 @@ impl Widget for StocksWidget {
             }
             let index = self.turn % self.quotes.len();
             self.shown.push(index);
-            let q = &self.quotes[index];
-            let colour = match (ctx.light, q.change_pct >= 0.) {
-                (true, true) => (0.02, 0.38, 0.18),
-                (true, false) => (0.75, 0.08, 0.10),
-                (false, true) => (0.42, 0.94, 0.60),
-                (false, false) => (1., 0.58, 0.54),
-            };
-            let delta = if q.missed { crate::lang::t("Stale").into() } else { change(q.change_pct) };
-            let market = if q.market_open { crate::lang::t("Open") } else { crate::lang::t("Closed") };
-            let next = &self.quotes[(index + 1) % self.quotes.len()];
-            let next_price = price(next.price);
-            let second = if self.quotes.len() > 1 { (next.symbol.as_str(), next_price.as_str()) }
-                         else { (crate::lang::t("Company"), q.name.as_str()) };
-            return super::paint::rail_details(ctx, surface, &q.symbol, Face::Bold, &price(q.price), index,
-                super::paint::Detail::Change(&delta, if q.missed { (0.75, 0.58, 0.32) } else { colour }),
-                &[(crate::lang::t("Market"), market), second]);
+            let readings: Vec<_> = (0..self.quotes.len().min(3)).map(|k| {
+                let q = &self.quotes[(index + k) % self.quotes.len()];
+                let colour = match (ctx.light, q.change_pct >= 0.) {
+                    (true, true) => (0.02, 0.38, 0.18),
+                    (true, false) => (0.75, 0.08, 0.10),
+                    (false, true) => (0.42, 0.94, 0.60),
+                    (false, false) => (1., 0.58, 0.54),
+                };
+                let delta: String = if q.missed { crate::lang::t("Stale").into() } else { change(q.change_pct) };
+                (q.symbol.clone(), price(q.price), delta, if q.missed { (0.75, 0.58, 0.32) } else { colour })
+            }).collect();
+            let cells: Vec<_> = readings.iter().map(|(symbol, price, delta, colour)| super::paint::Cell {
+                top: symbol, face: Face::Bold, value: price, detail: super::paint::Detail::Change(delta, *colour),
+            }).collect();
+            return super::paint::rail_cells(ctx, surface, &cells, index);
         }
         if let Some(m) = message {
             self.hidden = false;
