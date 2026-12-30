@@ -37,6 +37,7 @@ mod media;
 mod net;
 mod menu;
 mod jumplist;
+mod jxl;
 mod tiles;
 mod boxed;
 mod calendar;
@@ -1613,6 +1614,10 @@ fn fatal(msg: &str) -> ! {
 }
 
 fn main() {
+    // A copy started only to open a JPEG XL picture: nothing else of the dock runs in it.
+    if std::env::args().nth(1).is_some_and(|a| a == jxl::ARG) {
+        std::process::exit(jxl::run_helper());
+    }
     unsafe {
         // Windows' own language until the settings are read (the installer has no others).
         lang::choose("");
