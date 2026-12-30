@@ -975,14 +975,15 @@ impl DockSearch {
         }
     }
     /// Rows of height the list takes. While typing it only grows, so it doesn't jump
-    /// with every letter. `settle_height` gives the rest back once typing stops.
+    /// with every letter. `settle_height` gives the rest back once typing stops. With nothing
+    /// to list (only a line saying so) none is kept: it would be an empty box.
     fn slots(&self) -> usize {
         let rows = self.rows();
-        if rows == 0 || self.list.advanced.is_some() { rows } else { rows.max(self.list.tall.min(self.list.capacity())) }
+        if rows == 0 || self.list.hits.is_empty() || self.list.advanced.is_some() { rows } else { rows.max(self.list.tall.min(self.list.capacity())) }
     }
     fn hold_height(&mut self) {
         let rows = self.rows();
-        self.list.tall = if rows == 0 || self.list.advanced.is_some() { 0 } else { self.list.tall.max(rows) };
+        self.list.tall = if rows == 0 || self.list.hits.is_empty() || self.list.advanced.is_some() { 0 } else { self.list.tall.max(rows) };
         unsafe {
             let _ = KillTimer(self.hwnd, SHRINK);
             if self.list.tall > rows { SetTimer(self.hwnd, SHRINK, SHRINK_MS, None); }
@@ -2506,9 +2507,9 @@ fn hidden_typing_keeps_the_list_still() {
             assert_eq!(p.stage.panel(), before);
             send.send(Update::Files("tak manxyz".into(), Some(vec![]), false)).unwrap();
             p.receive();
-            assert_eq!((p.list.hits.len(), p.stage.panel()), (0, before));
-            p.settle_height();
-            assert_eq!(p.slots(), 1);
+            // The answer is nothing: no tall empty box while waiting to shrink.
+            assert_eq!((p.list.hits.len(), p.slots()), (0, 1));
+            assert_ne!(p.stage.panel(), before);
             p.input.edit.select_all();
             p.key(VK_DELETE);
             assert_eq!((p.rows(), p.slots()), (0, 0));
