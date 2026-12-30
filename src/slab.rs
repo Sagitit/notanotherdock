@@ -122,46 +122,53 @@ pub fn body(c: &Compositor, piece: &ContainerVisual, copy: &Visual, place: &Plac
 
 /// `from`, a picture that reaches `out` px past both ends of the piece `q`, squeezed at both to
 /// end with it: `down` the piece (it still reaches past its sides then), or across.
+///
+/// (Windows works out every expression afresh for every picture it draws, so there's one for the
+/// size, twice, and the strips hang from the two ends by themselves.)
 fn squeezed(c: &Compositor, q: &CompositionObject, from: &CompositionVisualSurface, bevel: &Bevel, out: f32, down: bool) -> Result<CompositionVisualSurface> {
     let refs = [("q", q)];
     let size = if down { format!("Vector2(Max(q.Size.X + {}, 1), Max(q.Size.Y, 1))", 2.0 * out) } else { "Vector2(Max(q.Size.X, 1), Max(q.Size.Y, 1))".into() };
-    let (axis, near, past, vector) = if down { ("Y", "TopInset", "BottomInset", (0.0, 1.0)) } else { ("X", "LeftInset", "RightInset", (1.0, 0.0)) };
     let holder = c.CreateContainerVisual()?;
+    // (Neighbours meet at a sharp line, not at two soft ones with something between.)
+    holder.SetBorderMode(CompositionBorderMode::Hard)?;
     animate(c, &holder.cast()?, "Size", &size, &refs)?;
     let kids = holder.Children()?;
-    let brush = filled(c, from)?;
-    // One strip: the whole picture, squeezed by `k`, from `inset` on (px of the picture).
-    let strip = |k: f32| -> Result<(SpriteVisual, InsetClip)> {
-        let strip = c.CreateSpriteVisual()?;
-        strip.SetBrush(&brush)?;
-        strip.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
-        strip.SetSize(Vector2 { X: 2.0 * out * vector.0, Y: 2.0 * out * vector.1 })?;
-        strip.SetScale(Vector3 { X: if down { 1.0 } else { k }, Y: if down { k } else { 1.0 }, Z: 1.0 })?;
-        let clip = c.CreateInsetClip()?;
-        strip.SetClip(&clip)?;
-        kids.InsertAtTop(&strip)?;
-        Ok((strip, clip))
+    let along = |v: f32, other: f32| if down { Vector2 { X: other, Y: v } } else { Vector2 { X: v, Y: other } };
+    let on = |v: Vector2| Vector3 { X: v.X, Y: v.Y, Z: 0.0 };
+    // The picture squeezed by `k`, `shift` px from the near end (or from the far one).
+    let part = |k: f32, shift: f32, far: bool| -> Result<SpriteVisual> {
+        let brush = c.CreateSurfaceBrushWithSurface(from)?;
+        brush.SetStretch(CompositionStretch::None)?;
+        let end = if far { 1.0 } else { 0.0 };
+        brush.SetHorizontalAlignmentRatio(if down { 0.0 } else { end })?;
+        brush.SetVerticalAlignmentRatio(if down { end } else { 0.0 })?;
+        // (Scaled about the sprite's own top left corner: what's aligned to its far end comes
+        // back to it.)
+        brush.SetScale(along(k, 1.0))?;
+        brush.SetOffset(along(shift, 0.0))?;
+        let sprite = c.CreateSpriteVisual()?;
+        sprite.SetBrush(&brush)?;
+        kids.InsertAtTop(&sprite)?;
+        Ok(sprite)
     };
-    let strips = bevel.strips();
-    // From the near edge inwards, each over the last pixel of the one before (so no seam can show,
-    // and hardly anything is drawn twice), and the middle, as it is.
-    let middle = ([bevel.band, bevel.band + 1.0], [bevel.band, bevel.band + 1.0]);
-    for (to, of) in strips.iter().chain([&middle]) {
-        let k = (to[1] - to[0]) / (of[1] - of[0]);
-        let (strip, clip) = strip(k)?;
-        let at = to[0] - k * (of[0] + out);
-        strip.SetOffset(Vector3 { X: at * vector.0, Y: at * vector.1, Z: 0.0 })?;
-        if down { clip.SetTopInset(of[0] + out)? } else { clip.SetLeftInset(of[0] + out)? }
-        if to[0] < bevel.band {
-            animate(c, &clip.cast()?, past, &format!("Max(q.Size.{axis} + {}, 0)", out - of[1] - 1.0 / k), &refs)?;
+    // All of it as it is, then the strips over its two ends.
+    part(1.0, -out, false)?.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
+    for (to, of) in bevel.strips() {
+        let wide = to[1] - to[0];
+        let k = wide / (of[1] - of[0]);
+        for far in [false, true] {
+            // How far the picture's own end lies outside the strip's.
+            let past = k * (of[0] + out);
+            // (Aligned to the strip's far end and then scaled about its near one, the picture ends
+            // at `k * wide`.)
+            let strip = part(k, if far { past + wide - k * wide } else { -past }, far)?;
+            strip.SetRelativeSizeAdjustment(along(0.0, 1.0))?;
+            strip.SetSize(along(wide, 0.0))?;
+            if far {
+                strip.SetRelativeOffsetAdjustment(on(along(1.0, 0.0)))?;
+            }
+            strip.SetOffset(on(along(if far { -to[1] } else { to[0] }, 0.0)))?;
         }
-    }
-    // The far edge, outwards.
-    for (to, of) in strips.iter().rev() {
-        let k = (to[1] - to[0]) / (of[1] - of[0]);
-        let (strip, clip) = strip(k)?;
-        animate(c, &strip.cast()?, &format!("Offset.{axis}"), &format!("q.Size.{axis} * {} + {}", 1.0 - k, k * (of[0] - out) - to[0]), &refs)?;
-        animate(c, &clip.cast()?, near, &format!("Max(q.Size.{axis} + {}, 0)", out - of[1]), &refs)?;
     }
     let picture = c.CreateVisualSurface()?;
     picture.SetSourceVisual(&holder)?;
