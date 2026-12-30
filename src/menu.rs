@@ -1654,7 +1654,7 @@ impl Menu {
                     ink.set(plain);
                     // A folder's tiles and a widget's cards keep the quiet highlight: the blue would
                     // fight their pictures. (And a panel's own colours.)
-                    let bold = self.soft && !deep && row.column.is_none() && !matches!(e, Entry::Card { .. });
+                    let bold = self.soft && !deep && row.column.is_none() && !matches!(e, Entry::Card { .. } | Entry::Spot(_));
                     if let Entry::Footer { .. } = e {
                         // Darker, down to the panel's rounded lower edge.
                         let strip = rect(0.0, w);
