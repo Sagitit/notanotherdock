@@ -2461,6 +2461,8 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
         return;
     };
     let front = FRONT.with(|f| f.get());
+    // (Each panel opens with nothing clicked.)
+    crate::cards::pick_weather(0);
     let mut traffic = Traffic::default();
     let keyboards = if part == Part::Language { crate::language::read() } else { None };
     let (entries, list) = match part {
@@ -2500,6 +2502,10 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
             with(hwnd, Bar::refresh);
             resized = Some(*size);
             Reply::Keep(size_menu(id))
+        }
+        Event::Toggled(k) if part == Part::Widget(WidgetId::Weather) && (crate::cards::win::PICK..crate::cards::win::PICK + crate::cards::win::PICKS).contains(&k) => {
+            crate::cards::pick_weather(k - crate::cards::win::PICK);
+            Reply::Keep(widget_menu(WidgetId::Weather))
         }
         Event::Toggled(WIFI) if part == Part::Network => {
             crate::quick::set_wifi(!crate::quick::network_state().0.unwrap_or(false));

@@ -156,6 +156,8 @@ pub struct Spot {
     /// The panel stays open.
     pub stay: bool,
     pub area: D2D_RECT_F,
+    /// Placed from a card's corner (see `cards::Card::spots`).
+    pub on_card: bool,
 }
 
 #[derive(Clone)]
@@ -496,13 +498,34 @@ impl Sheet<'_> {
         rect(r.left, r.top + self.top, r.right, r.bottom + self.top)
     }
 
+    /// A part of the weather that shows more when clicked.
+    fn pick(&mut self, part: usize, what: &str, area: D2D_RECT_F) {
+        self.spot_of(PICK + part, what, true, area);
+    }
+
+    /// The clicked part's details, on a card from `y`. Returns where it ends.
+    fn weather_more(&mut self, w: &Weather, l: f32, y: f32, r: f32) -> Result<f32> {
+        let Some((name, more)) = w.shown() else { return Ok(y) };
+        let tall = w.shown_height();
+        let top = y + 4.0;
+        self.card(rect(l, top, r, top + tall))?;
+        self.body(name, rect(l + 12.0, top + 6.0, r - 12.0, top + 26.0), 13.0, 600, -1)?;
+        let half = (r - l - 24.0) / 2.0;
+        for (i, (label, value)) in more.iter().enumerate() {
+            let (x, at) = (l + 12.0 + (i % 2) as f32 * half, top + 28.0 + (i / 2) as f32 * 36.0);
+            self.quiet(label, rect(x, at, x + half - 4.0, at + 16.0), 11.0, -1)?;
+            self.body(value, rect(x, at + 15.0, x + half - 4.0, at + 33.0), 13.0, 600, -1)?;
+        }
+        Ok(top + tall)
+    }
+
     fn spot(&mut self, id: usize, stay: bool, area: D2D_RECT_F) {
-        self.spots.push(Spot { id, what: String::new(), stay, area });
+        self.spots.push(Spot { id, what: String::new(), stay, area, on_card: false });
     }
 
     /// The same for `what` in a list, whose ids only count the places in it.
     fn spot_of(&mut self, id: usize, what: &str, stay: bool, area: D2D_RECT_F) {
-        self.spots.push(Spot { id, what: what.into(), stay, area });
+        self.spots.push(Spot { id, what: what.into(), stay, area, on_card: false });
     }
 
     fn text(&self, t: &str, r: D2D_RECT_F, size: f32, weight: i32, align: i32, c: Rgb, a: f32) -> Result<()> {
@@ -833,6 +856,7 @@ impl Panel {
                 let x = l + 72.0 + w.temp.chars().map(|c| if c.is_ascii_digit() { 22.0 } else { 15.0 }).sum::<f32>();
                 s.body(&w.word, rect(x, y + 11.0, r, y + 30.0), 14.0, 600, -1)?;
                 s.quiet(&high_low(w), rect(x, y + 30.0, r, y + 48.0), 12.0, -1)?;
+                s.pick(PICK_NOW, &w.temp, rect(l, y, r, y + 62.0));
                 y += 70.0;
                 if !w.hours.is_empty() {
                     let card = rect(l, y, r, y + 90.0);
@@ -843,16 +867,19 @@ impl Panel {
                         s.quiet(&h.name, rect(x, y + 9.0, x + cell, y + 26.0), 12.0, 0)?;
                         s.sign(h.code, h.day, x + cell / 2.0, y + 45.0, 26.0)?;
                         s.body(&crate::widgets::weather::degrees(h.high), rect(x + 3.0, y + 63.0, x + cell, y + 81.0), 14.0, 600, 0)?;
+                        s.pick(PICK_HOUR + i, &h.name, rect(x, y + 4.0, x + cell, y + 86.0));
                     }
                     y += 98.0;
                 }
-                for d in &w.days {
+                for (i, d) in w.days.iter().enumerate() {
+                    s.pick(PICK_DAY + i, &d.name, rect(l - 6.0, y, r + 6.0, y + 28.0));
                     s.body(&d.name, rect(l, y, l + 140.0, y + 28.0), 14.0, 400, -1)?;
                     s.sign(d.code, true, r - 100.0, y + 14.0, 24.0)?;
                     s.body(&crate::widgets::weather::degrees(d.high), rect(r - 80.0, y, r - 44.0, y + 28.0), 14.0, 600, 1)?;
                     s.quiet(&crate::widgets::weather::degrees(d.low), rect(r - 40.0, y, r, y + 28.0), 12.0, 1)?;
                     y += 28.0;
                 }
+                y = s.weather_more(w, l, y, r)?;
             }
             Content::Song(m) => {
                 y += 4.0;
@@ -1025,7 +1052,12 @@ impl Panel {
                         s.text(&h.name, rect(x, y + 206.0, x + cell, y + 223.0), 12.0, 400, 0, WHITE, 0.9 * a)?;
                     }
                 }
-                s.spot(OPEN, false, hero);
+                s.pick(PICK_NOW, &w.temp, rect(l, hero.top, r, hero.top + 92.0));
+                let cell = (r - l) / w.hours.len().max(1) as f32;
+                for (i, h) in w.hours.iter().enumerate() {
+                    let x = l + i as f32 * cell;
+                    s.pick(PICK_HOUR + i, &h.name, rect(x, hero.top + 156.0, x + cell, hero.bottom));
+                }
                 y = hero.bottom + 4.0;
                 if !w.days.is_empty() {
                     let card = rect(l, y, r, y + 176.0);
@@ -1045,8 +1077,13 @@ impl Panel {
                         let (y1, y0) = (mix(b, t, mix(from, to, s.grown)), mix(b, t, from));
                         s.shade(rect(mid - 3.0, y1.min(y0 - 6.0).max(t), mid + 3.0, y0.max(t + 6.0)), 3.0, warmth(to), warmth(from), false)?;
                         s.quiet(&crate::widgets::weather::degrees(d.low), rect(x + 3.0, y + 150.0, x + cell, y + 168.0), 12.0, 0)?;
+                        s.pick(PICK_DAY + i, &d.name, rect(x, card.top, x + cell, card.bottom));
                     }
                     y = card.bottom + 4.0;
+                }
+                y = s.weather_more(w, l, y, r)?;
+                if w.shown().is_some() {
+                    y += 4.0;
                 }
             }
             Content::Song(m) => {
@@ -1249,7 +1286,7 @@ impl Panel {
                     let line = next_change(w.code, &w.hours).map_or(w.city.clone(), |n| format!("{}, {}", w.city, n.to_lowercase().replace(" am", " AM").replace(" pm", " PM")));
                     s.text(&line, rect(r.left + 8.0, r.bottom - 30.0, r.right - 8.0, r.bottom - 10.0), 14.0, 600, -1, WHITE, 1.0)
                 })?;
-                s.spot(OPEN, false, r);
+                s.pick(PICK_NOW, &w.temp, r);
                 row = 2.0;
                 let mut i = 1;
                 let hours: Vec<_> = w.hours.iter().skip(1).take(4).map(|h| (h, crate::widgets::weather::degrees(h.high), darker(BLUE, 0.8), h.day)).collect();
@@ -1263,6 +1300,9 @@ impl Panel {
                             s.sky(a.code, *day, (r.left + r.right) / 2.0, r.top + 38.0, 25.0, false)?;
                             s.text(words, rect(r.left, r.bottom - 23.0, r.right, r.bottom - 5.0), 14.0, 600, 0, WHITE, 1.0)
                         })?;
+                        // (The first hour and day are on the large tile.)
+                        let pick = if BLUE == *colour { PICK_DAY } else { PICK_HOUR } + 1 + c;
+                        s.pick(pick, &a.name, r);
                         i += 1;
                     }
                     if !group.is_empty() {
@@ -1457,7 +1497,7 @@ mod tests {
     use super::*;
 
     fn hour(name: &str, code: u32) -> Ahead {
-        Ahead { name: name.into(), code, day: true, low: 1.0, high: 2.0 }
+        Ahead { name: name.into(), code, day: true, low: 1.0, high: 2.0, more: vec![] }
     }
 
     #[test]

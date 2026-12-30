@@ -1325,6 +1325,7 @@ impl Dock {
             SetTimer(self.hwnd, TIMER_LIST, 1000, None);
         }
         let picked = self.run_menu(entries, Some(centre), Some(Dock::panel_pressed));
+        crate::cards::pick_weather(0);
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_LIST);
         }
@@ -1352,7 +1353,12 @@ impl Dock {
         if let Some(part) = part {
             self.strip.slots.get_mut(i)?.widget.click(part);
         } else if (PICK..PICK + PICKS).contains(&id) {
-            PANEL_PICK.set(Some(id - PICK));
+            if self.strip.slots.get(i).is_some_and(|s| s.widget.id() == crate::widgets::WidgetId::Weather) {
+                crate::cards::pick_weather(id - PICK);
+                PANEL_PICK.set(Some(0));
+            } else {
+                PANEL_PICK.set(Some(id - PICK));
+            }
         } else {
             return None;
         }

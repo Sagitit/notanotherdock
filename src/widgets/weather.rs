@@ -29,6 +29,8 @@ pub struct Weather {
 pub struct Forecast {
     pub hours: Vec<Ahead>,
     pub days: Vec<Ahead>,
+    /// What more the current reading says.
+    pub now: Vec<(String, String)>,
 }
 
 /// The next hours and days in a forecast. `clock` and `weekday` put a time ("2026-12-23T19:00", the
@@ -41,22 +43,55 @@ pub fn parse_ahead(json: &[u8], clock: impl Fn(&str) -> String, weekday: impl Fn
     let (times, temps, codes, light) = (list("hourly", "time"), list("hourly", "temperature_2m"), list("hourly", "weather_code"), list("hourly", "is_day"));
     // (Written the same way, so the later one is also the larger text.)
     let first = times.iter().position(|t| t.as_str().is_some_and(|t| t > now))?;
+    let unit = v.get("hourly_units").and_then(|u| u.get("wind_speed_10m")).and_then(|u| u.as_str()).map_or("km/h", |u| if u.starts_with("mp") { "mph" } else { "km/h" });
+    let at = |group: &str, k: &str, i: usize| v.get(group).and_then(|g| g.get(k)).and_then(|l| l.get(i)).and_then(|x| x.as_f64()).map(|x| x as f32);
+    let degrees_of = |label: &str, t: Option<f32>| t.map(|t| (label.to_string(), degrees(t)));
+    let percent = |label: &str, p: Option<f32>| p.map(|p| (label.to_string(), format!("{p:.0}%")));
+    let wind = |s: Option<f32>| s.map(|s| (crate::lang::t("Wind").to_string(), format!("{s:.0} {unit}")));
+    let (feels, rain, humidity) = (crate::lang::t("Feels like"), crate::lang::t("Chance of rain"), crate::lang::t("Humidity"));
+    let cur = |k: &str| v.get("current").and_then(|c| c.get(k)).and_then(|x| x.as_f64()).map(|x| x as f32);
+    let now_more = [
+        degrees_of(feels, cur("apparent_temperature")),
+        // (The hour we're in.)
+        percent(rain, first.checked_sub(1).and_then(|i| at("hourly", "precipitation_probability", i))),
+        wind(cur("wind_speed_10m")),
+        percent(humidity, cur("relative_humidity_2m")),
+    ];
     let hours = (first..times.len()).take(6).filter_map(|i| {
         let t = num(&temps, i)?;
-        Some(Ahead { name: clock(times[i].as_str()?), code: num(&codes, i)? as u32, day: num(&light, i)? != 0.0, low: t, high: t })
+        let more = [
+            degrees_of(feels, at("hourly", "apparent_temperature", i)),
+            percent(rain, at("hourly", "precipitation_probability", i)),
+            wind(at("hourly", "wind_speed_10m", i)),
+            percent(humidity, at("hourly", "relative_humidity_2m", i)),
+        ];
+        Some(Ahead { name: clock(times[i].as_str()?), code: num(&codes, i)? as u32, day: num(&light, i)? != 0.0, low: t, high: t, more: more.into_iter().flatten().collect() })
     });
     let (dates, high, low, codes) = (list("daily", "time"), list("daily", "temperature_2m_max"), list("daily", "temperature_2m_min"), list("daily", "weather_code"));
     let days = (0..dates.len()).take(5).filter_map(|i| {
-        Some(Ahead { name: if i == 0 { crate::lang::t("Today").into() } else { weekday(dates[i].as_str()?) }, code: num(&codes, i)? as u32, day: true, low: num(&low, i)?, high: num(&high, i)? })
+        let time = |label: &str, k: &str| {
+            let t = v.get("daily").and_then(|d| d.get(k)).and_then(|l| l.get(i)).and_then(|x| x.as_str())?;
+            Some((label.to_string(), clock(t)))
+        };
+        let more = [
+            degrees_of(crate::lang::t("High"), num(&high, i)),
+            degrees_of(crate::lang::t("Low"), num(&low, i)),
+            percent(rain, at("daily", "precipitation_probability_max", i)),
+            wind(at("daily", "wind_speed_10m_max", i)),
+            time(crate::lang::t("Sunrise"), "sunrise"),
+            time(crate::lang::t("Sunset"), "sunset"),
+        ];
+        Some(Ahead { name: if i == 0 { crate::lang::t("Today").into() } else { weekday(dates[i].as_str()?) }, code: num(&codes, i)? as u32, day: true, low: num(&low, i)?, high: num(&high, i)?, more: more.into_iter().flatten().collect() })
     });
-    Some(Forecast { hours: hours.collect(), days: days.collect() })
+    Some(Forecast { hours: hours.collect(), days: days.collect(), now: now_more.into_iter().flatten().collect() })
 }
 
 /// "2026-12-23T19:00" as Windows writes a time ("7 PM", "19:00").
 fn hour_words(t: &str) -> String {
     use windows::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
     let Some(hour) = t.get(11..13).and_then(|h| h.parse::<u16>().ok()) else { return String::new() };
-    let time = windows::Win32::Foundation::SYSTEMTIME { wHour: hour, wYear: 2026, wMonth: 1, wDay: 1, ..Default::default() };
+    let minute = t.get(14..16).and_then(|m| m.parse::<u16>().ok()).unwrap_or(0);
+    let time = windows::Win32::Foundation::SYSTEMTIME { wHour: hour, wMinute: minute, wYear: 2026, wMonth: 1, wDay: 1, ..Default::default() };
     let mut buf = [0u16; 32];
     let n = unsafe { GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, Some(&time), PCWSTR::null(), Some(&mut buf)) };
     let words = String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize]);
@@ -126,8 +161,8 @@ pub fn place_url(city: &str) -> String {
 
 fn forecast_url(lat: f64, lon: f64, fahrenheit: bool) -> String {
     format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,weather_code,is_day&hourly=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=5{}",
-        if fahrenheit { "&temperature_unit=fahrenheit" } else { "" }
+        "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,weather_code,is_day,apparent_temperature,relative_humidity_2m,wind_speed_10m&hourly=temperature_2m,weather_code,is_day,apparent_temperature,precipitation_probability,relative_humidity_2m,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max,sunrise,sunset&timezone=auto&forecast_days=5{}",
+        if fahrenheit { "&temperature_unit=fahrenheit&wind_speed_unit=mph" } else { "" }
     )
 }
 
@@ -546,8 +581,12 @@ impl Widget for WeatherWidget {
                     days: self.look.ahead.days.clone(),
                     note: self.look.stale.then(|| self.why()),
                     bare: self.glass,
+                    more: self.look.ahead.now.clone(),
+                    picked: crate::cards::weather_picked(),
                 };
-                vec![Entry::Card { id: None, card: crate::cards::Card::Weather(card) }]
+                let card = crate::cards::Card::Weather(card);
+                let spots = card.spots();
+                std::iter::once(Entry::Card { id: None, card }).chain(spots.into_iter().map(Entry::Spot)).collect()
             }
             None => vec![Entry::Header(self.look.city.clone()), Entry::Label(crate::lang::t("Waiting for the weather\u{2026}").into())],
         };
@@ -651,6 +690,21 @@ mod tests {
         let day = parse_now(NOW.replace(r#""is_day":0"#, r#""is_day":1"#).as_bytes()).unwrap();
         assert_eq!((night.is_day, day.is_day), (false, true));
         assert_eq!(describe(night.code), "Clear");
+    }
+
+    #[test]
+    fn a_forecast_says_more_about_now_each_hour_and_each_day() {
+        let json = br#"{"current":{"time":"2026-12-23T18:15","apparent_temperature":6.6,"relative_humidity_2m":71,"wind_speed_10m":12.4},
+            "hourly_units":{"wind_speed_10m":"mp/h"},
+            "hourly":{"time":["2026-12-23T18:00","2026-12-23T19:00"],"temperature_2m":[9,8],"weather_code":[0,61],"is_day":[0,0],
+                "apparent_temperature":[7,5],"precipitation_probability":[10,80],"wind_speed_10m":[12,14],"relative_humidity_2m":[70,75]},
+            "daily":{"time":["2026-12-23"],"temperature_2m_max":[12],"temperature_2m_min":[7],"weather_code":[61],
+                "precipitation_probability_max":[90],"wind_speed_10m_max":[20],"sunrise":["2026-12-23T06:41"],"sunset":["2026-12-23T16:44"]}}"#;
+        let ahead = parse_ahead(json, |t| t[11..].to_string(), |t| t.to_string()).unwrap();
+        let values = |m: &[(String, String)]| m.iter().map(|x| x.1.clone()).collect::<Vec<_>>();
+        assert_eq!(values(&ahead.now), ["7\u{b0}", "10%", "12 mph", "71%"]);
+        assert_eq!(values(&ahead.hours[0].more), ["5\u{b0}", "80%", "14 mph", "75%"]);
+        assert_eq!(values(&ahead.days[0].more), ["12\u{b0}", "7\u{b0}", "90%", "20 mph", "06:41", "16:44"]);
     }
 
     #[test]

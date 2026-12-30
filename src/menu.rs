@@ -1239,7 +1239,10 @@ impl Menu {
             }
             tile_index = 0;
             if let Entry::Spot(p) = e {
-                rows.push(Row { at: (i, None), top: p.area.top, h: p.area.bottom - p.area.top, column: None, spot: Some((p.area.left, p.area.right)) });
+                // (One on a card is placed from the card's corner, one on a panel from the menu's.)
+                let card = rows.iter().rev().find(|r: &&Row| matches!(self.entries.get(r.at.0), Some(Entry::Card { .. })));
+                let (dx, dy) = card.filter(|_| p.on_card).map_or((0.0, 0.0), |r| (steps.pad, r.top));
+                rows.push(Row { at: (i, None), top: dy + p.area.top, h: p.area.bottom - p.area.top, column: None, spot: Some((dx + p.area.left, dx + p.area.right)) });
                 continue;
             }
             let h = match e {
@@ -2696,7 +2699,7 @@ mod tests {
         let quote = |symbol: &str, price: &str| Entry::Card { id: Some(3), card: crate::cards::Card::Quote { symbol: symbol.into(), name: String::new(), price: price.into(), change: String::new(), up: true, points: vec![], before: 0.0 } };
         assert!(same_entry(&quote("AAPL", "1"), &quote("AAPL", "2")));
         assert!(!same_entry(&quote("AAPL", "1"), &quote("MSFT", "1")));
-        let spot = |what: &str, top| Entry::Spot(crate::cards::win::Spot { id: 7, what: what.into(), stay: false, area: D2D_RECT_F { left: 0.0, top, right: 9.0, bottom: top + 9.0 } });
+        let spot = |what: &str, top| Entry::Spot(crate::cards::win::Spot { id: 7, what: what.into(), stay: false, on_card: false, area: D2D_RECT_F { left: 0.0, top, right: 9.0, bottom: top + 9.0 } });
         assert!(same_entry(&spot("AAPL", 0.0), &spot("AAPL", 4.0)));
         assert!(!same_entry(&spot("AAPL", 0.0), &spot("MSFT", 0.0)));
         let source = |title: &str, on| Entry::Source { id: 1, lead: Lead::Code("ENG".into()), title: title.into(), detail: "US".into(), on };

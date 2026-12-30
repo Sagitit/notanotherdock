@@ -2615,7 +2615,7 @@ fn every_desktop_card_in_every_look() {
     let Ok(dir) = std::env::var("GRID_DIR") else { return };
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let wave = |from: f32, by: f32, step: f32| -> Vec<f32> { (0..60).map(|i| from + by * ((i as f32 * step).sin() + (i as f32 * step * 2.7).sin() * 0.6)).collect() };
-    let ahead = |name: &str, code, day, low, high| Ahead { name: name.into(), code, day, low, high };
+    let ahead = |name: &str, code, day, low, high| Ahead { name: name.into(), code, day, low, high, more: vec![] };
     let graph = |symbol, title: &str, value: &str, detail: &str, from| Panel::Graph { symbol, title: title.into(), value: value.into(), room: "100%", detail: detail.into(), points: wave(from, 0.12, 0.4), top: 1.0, shown: 1.0, color: (0.3, 0.6, 1.0) };
     let song = Panel::Song { pic: None, badge: None, title: "Weightless".into(), artist: "Marconi Union".into(), at: Some((0.4, "2:41".into(), "-5:19".into())) };
     let download = |title: &str, detail: &str, full| Panel::Song { pic: None, badge: None, title: title.into(), artist: detail.into(), at: Some((full, String::new(), String::new())) };
@@ -2631,7 +2631,7 @@ fn every_desktop_card_in_every_look() {
         city: "Amman".into(), temp: "14\u{B0}".into(), word: crate::lang::t("Partly cloudy").into(), range: "H:15\u{B0} L:6\u{B0}".into(), code: 2, day: true,
         hours: ["1 PM", "2 PM", "3 PM", "4 PM", "5 PM"].iter().enumerate().map(|(i, n)| ahead(n, [2, 2, 3, 61, 3][i], i < 4, 12.0, 15.0 - i as f32)).collect(),
         days: [crate::lang::t("Sun"), crate::lang::t("Mon"), crate::lang::t("Tue"), crate::lang::t("Wed"), crate::lang::t("Thu")].iter().enumerate().map(|(i, n)| ahead(n, [1, 61, 3, 0, 2][i], true, 5.0 + i as f32, 13.0 + (i % 3) as f32 * 2.0)).collect(),
-        note: None, bare: false,
+        note: None, bare: false, more: vec![], picked: 0,
     });
     facts.quotes = Ok(vec![quote("MSFT", "Microsoft", "486.12", "+1.24%", true, 0.4), quote("AAPL", "Apple", "262.30", "-0.62%", false, 0.6), quote("NVDA", "NVIDIA", "188.05", "+2.10%", true, 0.3), quote("TSLA", "Tesla", "421.90", "-1.85%", false, 0.7), quote("AMZN", "Amazon", "231.44", "+0.31%", true, 0.5), quote("GOOG", "Alphabet", "318.02", "+0.88%", true, 0.45)]);
     facts.rings = Ok(vec![ring(Symbol::Mouse, "MX Master 3S", 78, false), ring(Symbol::Headphones, "WH-1000XM5", 14, false), ring(Symbol::Keyboard, "Keychron K8", 55, true), ring(Symbol::Controller, "Xbox controller", 92, false)]);

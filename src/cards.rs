@@ -65,6 +65,27 @@ pub struct Ahead {
     pub day: bool,
     pub low: f32,
     pub high: f32,
+    /// What more it says when clicked: label and value.
+    pub more: Vec<(String, String)>,
+}
+
+thread_local! {
+    /// The part of the open weather panel that was clicked (0: none; 1: now; then the hours, then
+    /// the days).
+    static WEATHER_PICK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub const PICK_NOW: usize = 1;
+pub const PICK_HOUR: usize = 2;
+pub const PICK_DAY: usize = 8;
+
+/// Shows more about part `k`, or puts it away if it's showing. 0 puts it away.
+pub fn pick_weather(k: usize) {
+    WEATHER_PICK.set(if WEATHER_PICK.get() == k { 0 } else { k });
+}
+
+pub fn weather_picked() -> usize {
+    WEATHER_PICK.get()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -81,6 +102,28 @@ pub struct Weather {
     pub note: Option<String>,
     /// All of the panel it's on is the sky: it needs none of its own.
     pub bare: bool,
+    /// What more the current reading says when clicked.
+    pub more: Vec<(String, String)>,
+    /// What's been clicked (see `pick_weather`).
+    pub picked: usize,
+}
+
+impl Weather {
+    /// The clicked part: its name and what more it says.
+    pub fn shown(&self) -> Option<(&str, &[(String, String)])> {
+        let (name, more) = match self.picked {
+            PICK_NOW => (crate::lang::t("Now"), &self.more),
+            k if (PICK_HOUR..PICK_DAY).contains(&k) => self.hours.get(k - PICK_HOUR).map(|a| (a.name.as_str(), &a.more))?,
+            k if k >= PICK_DAY => self.days.get(k - PICK_DAY).map(|a| (a.name.as_str(), &a.more))?,
+            _ => return None,
+        };
+        (!more.is_empty()).then_some((name, more.as_slice()))
+    }
+
+    /// How tall the clicked part's details are.
+    pub fn shown_height(&self) -> f32 {
+        self.shown().map_or(0.0, |(_, more)| 30.0 + more.len().div_ceil(2) as f32 * 36.0)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -100,12 +143,34 @@ const DAY_H: f32 = 27.0;
 const NOTE_H: f32 = 22.0;
 
 impl Card {
+    /// What can be clicked on it, from its top left corner.
+    pub fn spots(&self) -> Vec<crate::cards::win::Spot> {
+        let Card::Weather(w) = self else { return vec![] };
+        let width = self.width();
+        let mut spots = vec![];
+        let mut add = |id: usize, what: &str, area: D2D_RECT_F| spots.push(crate::cards::win::Spot { id: crate::cards::win::PICK + id, what: what.into(), stay: true, area, on_card: true });
+        if !w.more.is_empty() {
+            add(PICK_NOW, &w.temp, rect(0.0, 0.0, width, NOW_H - 5.0));
+        }
+        let cell = (width - 16.0) / w.hours.len().max(1) as f32;
+        for (i, h) in w.hours.iter().enumerate() {
+            let x = 8.0 + i as f32 * cell;
+            add(PICK_HOUR + i, &h.name, rect(x, NOW_H, x + cell, NOW_H + HOURS_H - 2.0));
+        }
+        let days = NOW_H + if w.hours.is_empty() { 0.0 } else { HOURS_H } + 7.0;
+        for (i, d) in w.days.iter().enumerate() {
+            let y = days + i as f32 * DAY_H;
+            add(PICK_DAY + i, &d.name, rect(0.0, y, width, y + DAY_H));
+        }
+        spots
+    }
+
     pub fn height(&self) -> f32 {
         match self {
             Card::Weather(w) => {
                 let hours = if w.hours.is_empty() { 0.0 } else { HOURS_H };
                 let days = if w.days.is_empty() { 0.0 } else { w.days.len() as f32 * DAY_H + 14.0 };
-                NOW_H + hours + days + if w.note.is_some() { NOTE_H } else { 0.0 }
+                NOW_H + hours + days + w.shown_height() + if w.note.is_some() { NOTE_H } else { 0.0 }
             }
             Card::Quote { .. } => 48.0,
             Card::Rings(_) => 104.0,
@@ -523,6 +588,13 @@ impl Pen<'_> {
         self.text(&format!("{}   {}", w.word, w.range), rect(l, r.top + 66.0, rt, r.top + 84.0), 12.0, 500, -1, fg, 0.9)?;
         self.sky_beside(w.code, w.day, rt - 28.0, r.top + 40.0, 58.0, t, fg)?;
         let mut y = r.top + NOW_H;
+        let lit = |area: D2D_RECT_F| -> Result<()> {
+            self.fill(area, 8.0, &self.brush(fg, 0.13)?.cast()?);
+            Ok(())
+        };
+        if w.picked == PICK_NOW && w.shown().is_some() {
+            lit(rect(r.left + 6.0, r.top + 6.0, r.right - 6.0, r.top + NOW_H - 5.0))?;
+        }
         let rule = |y: f32| -> Result<()> {
             self.fill(rect(l, y, rt, y + 1.0 / self.s), 0.0, &self.brush(fg, 0.22)?.cast()?);
             Ok(())
@@ -534,6 +606,9 @@ impl Pen<'_> {
                 // One after another.
                 let a = ((grown * 1.6) - i as f32 * 0.1).clamp(0.0, 1.0);
                 let x = l - 6.0 + i as f32 * cell;
+                if w.picked == PICK_HOUR + i {
+                    lit(rect(x + 1.0, y + 4.0, x + cell - 1.0, y + 71.0))?;
+                }
                 self.text(&h.name, rect(x, y + 8.0, x + cell, y + 23.0), 11.0, 500, 0, fg, 0.8 * a)?;
                 self.sky_beside(h.code, h.day, x + cell / 2.0, y + 37.0, 22.0, 0.0, fg)?;
                 self.text(&format!("{:.0}\u{B0}", h.high), rect(x + 3.0, y + 51.0, x + cell, y + 67.0), 12.5, 600, 0, fg, a)?;
@@ -545,7 +620,10 @@ impl Pen<'_> {
             y += 7.0;
             let (low, high) = w.days.iter().fold((f32::MAX, f32::MIN), |(l, h), d| (l.min(d.low), h.max(d.high)));
             let span = (high - low).max(1.0);
-            for d in &w.days {
+            for (i, d) in w.days.iter().enumerate() {
+                if w.picked == PICK_DAY + i {
+                    lit(rect(l - 6.0, y + 1.0, rt + 6.0, y + DAY_H - 1.0))?;
+                }
                 let row = |a: f32, b: f32| rect(a, y, b, y + DAY_H);
                 self.text(&d.name, row(l, l + 54.0), 12.5, 600, -1, fg, 1.0)?;
                 self.sky_beside(d.code, true, l + 72.0, y + DAY_H / 2.0, 21.0, 0.0, fg)?;
@@ -559,6 +637,17 @@ impl Pen<'_> {
                 y += DAY_H;
             }
             y += 7.0;
+        }
+        if let Some((name, more)) = w.shown() {
+            rule(y)?;
+            self.text(name, rect(l, y + 7.0, rt, y + 25.0), 12.5, 700, -1, fg, 1.0)?;
+            let half = (rt - l) / 2.0;
+            for (i, (label, value)) in more.iter().enumerate() {
+                let (x, top) = (l + (i % 2) as f32 * half, y + 28.0 + (i / 2) as f32 * 36.0);
+                self.text(label, rect(x, top, x + half - 4.0, top + 15.0), 11.0, 500, -1, fg, 0.72)?;
+                self.text(value, rect(x, top + 15.0, x + half - 4.0, top + 33.0), 13.0, 600, -1, fg, 1.0)?;
+            }
+            y += w.shown_height();
         }
         if let Some(note) = &w.note {
             self.text(note, rect(l, y - 4.0, rt, y + NOTE_H - 6.0), 11.0, 500, -1, fg, 0.8)?;
@@ -731,4 +820,19 @@ impl Card {
             }
         }
     }
+}
+
+#[test]
+fn a_clicked_part_of_the_weather_shows_and_goes_away() {
+    let more = vec![("Wind".to_string(), "9 km/h".to_string())];
+    let hour = Ahead { name: "7 PM".into(), code: 0, day: false, low: 1.0, high: 1.0, more: more.clone() };
+    let mut w = Weather { city: "A".into(), temp: "1".into(), word: "Clear".into(), range: String::new(), code: 0, day: true, hours: vec![hour], days: vec![], note: None, bare: false, more, picked: 0 };
+    assert!(w.shown().is_none());
+    pick_weather(PICK_HOUR);
+    w.picked = weather_picked();
+    assert_eq!(w.shown().unwrap().0, "7 PM");
+    pick_weather(PICK_HOUR);
+    assert_eq!(weather_picked(), 0);
+    w.picked = PICK_DAY;
+    assert!(w.shown().is_none() && w.shown_height() == 0.0);
 }
