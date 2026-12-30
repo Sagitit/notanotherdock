@@ -185,8 +185,7 @@ pub fn area(c: &Compositor, hwnd: HWND) -> Option<std::rc::Rc<Area>> {
             let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         }
     }
-    // (The widest bend: see `lens::moving_rim`.)
-    let pad = (26.0 * unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0).round() as i32;
+    let pad = crate::slab::room(unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0);
     let a = std::rc::Rc::new(Area { pad, hwnd, part: Part::of(hwnd), surface: std::cell::RefCell::new((surface, device)), visual, size: std::cell::Cell::new((1, 1)), wanted: std::cell::Cell::new(true), blank: std::cell::Cell::new(true) });
     AREAS.with(|m| {
         let mut m = m.borrow_mut();
@@ -301,6 +300,8 @@ struct Effects {
     /// How much of each spot is left, by how bright it is.
     shade: ID2D1Effect,
     tone: ID2D1Effect,
+    /// The last pixels at the display's edges go on past them.
+    edges: ID2D1Effect,
 }
 
 /// Where the colour matrix and the tone tables are worked out from.
@@ -331,7 +332,11 @@ impl Effects {
             dimmed.SetValue(D2D1_ARITHMETICCOMPOSITE_PROP_COEFFICIENTS.0 as u32, D2D1_PROPERTY_TYPE_VECTOR4, &multiply)?;
             let tone = ctx.CreateEffect(&CLSID_D2D1TableTransfer)?;
             tone.SetInput(0, &dimmed.GetOutput()?, true);
-            Ok(Effects { blur, vivid, shade, tone })
+            let edges = ctx.CreateEffect(&CLSID_D2D1Border)?;
+            edges.SetInput(0, &tone.GetOutput()?, true);
+            set_u32(&edges, D2D1_BORDER_PROP_EDGE_MODE_X.0 as u32, D2D1_BORDER_EDGE_MODE_CLAMP.0 as u32)?;
+            set_u32(&edges, D2D1_BORDER_PROP_EDGE_MODE_Y.0 as u32, D2D1_BORDER_EDGE_MODE_CLAMP.0 as u32)?;
+            Ok(Effects { blur, vivid, shade, tone, edges })
         }
     }
 
@@ -495,25 +500,32 @@ fn retry_pause(tried: usize) -> Option<std::time::Duration> {
     [1, 4, 15].get(tried).map(|&s| std::time::Duration::from_secs(s))
 }
 
+/// `r` with `by` pixels more all round.
+fn grown(r: RECT, by: i32) -> RECT {
+    RECT { left: r.left - by, top: r.top - by, right: r.right + by, bottom: r.bottom + by }
+}
+
 /// The part of window rectangle `window` (screen pixels) that shows, given the bounds of its
 /// window region (window pixels), with `pad` pixels round it.
 fn shown_part(window: RECT, region: RECT, pad: i32) -> RECT {
+    let (all, r) = (grown(window, pad), grown(region, pad));
     RECT {
-        left: (window.left + region.left - pad).max(window.left),
-        top: (window.top + region.top - pad).max(window.top),
-        right: (window.left + region.right + pad).min(window.right),
-        bottom: (window.top + region.bottom + pad).min(window.bottom),
+        left: (window.left + r.left).max(all.left),
+        top: (window.top + r.top).max(all.top),
+        right: (window.left + r.right).min(all.right),
+        bottom: (window.top + r.bottom).min(all.bottom),
     }
 }
 
 /// A dock window on screen, and the part of it its region lets show: the only part its glass
-/// needs a copy of.
+/// needs a copy of. (Both with the room round them that the bend at the edge draws on.)
 fn dock_rects(hwnd: HWND, s: f32) -> Option<(RECT, RECT)> {
     let (mut window, mut region) = (RECT::default(), RECT::default());
+    let pad = crate::slab::room(s);
     unsafe { GetWindowRect(hwnd, &mut window) }.ok()?;
     // (No region, or an empty one: the whole window.)
-    let shown = if unsafe { GetWindowRgnBox(hwnd, &mut region) }.0 > NULLREGION.0 { shown_part(window, region, (24.0 * s).ceil() as i32) } else { window };
-    Some((window, shown))
+    let shown = if unsafe { GetWindowRgnBox(hwnd, &mut region) }.0 > NULLREGION.0 { shown_part(window, region, pad) } else { grown(window, pad) };
+    Some((grown(window, pad), shown))
 }
 
 fn holds(a: &RECT, b: &RECT) -> bool {
@@ -1003,7 +1015,7 @@ fn judge(f: &Feed, feed: &std::rc::Rc<std::cell::RefCell<Feed>>) -> bool {
     let brightness = match &f.wall {
         Some(wall) => dock_rects(HWND(f.hwnd as *mut _), f.s).and_then(|(window, shown)| {
             // (The lower part of what shows: where the dock itself rests.)
-            let low = RECT { top: shown.top.max(window.bottom - (90.0 * f.s) as i32), ..shown };
+            let low = RECT { top: shown.top.max(window.bottom - crate::slab::room(f.s) - (90.0 * f.s) as i32), ..shown };
             crate::lens::brightness(&wall_pixels(wall.read.get()?.as_ref()?, f.monitor, low))
         }),
         None => f.probes.get(&f.hwnd).filter(|p| p.asked.is_none()).and_then(|p| crate::lens::brightness(&p.seen)),
@@ -1034,9 +1046,10 @@ pub struct Liquid {
     previous: Option<(CompositionDrawingSurface, SpriteVisual)>,
     /// When the last transition started: `previous` shows until it has faded out.
     blended: Option<std::time::Instant>,
-    /// The copy, laid out like the dock window (not shown itself: the glass pieces take their
-    /// parts of it).
+    /// The copy, laid out like the dock window with `pad` pixels more all round (not shown
+    /// itself: the glass pieces take their parts of it).
     pub visual: SpriteVisual,
+    pub pad: i32,
     size: std::cell::Cell<(i32, i32)>,
     /// The part of the dock window (screen pixels) the copy was last drawn for; `None` until
     /// the whole surface has been drawn once at its size.
@@ -1102,6 +1115,8 @@ impl Liquid {
             let item: GraphicsCaptureItem = factory_interop()?.CreateForMonitor(monitor)?;
             let mut wr = RECT::default();
             GetWindowRect(hwnd, &mut wr)?;
+            let pad = crate::slab::room(s);
+            wr = grown(wr, pad);
             let size = ((wr.right - wr.left).max(1), (wr.bottom - wr.top).max(1));
             let (surface, brush) = copy_surface(c, &device, size)?;
             let visual = c.CreateSpriteVisual()?;
@@ -1144,7 +1159,7 @@ impl Liquid {
                 a.retain(|k, _| IsWindow(HWND(*k as *mut _)).as_bool());
                 a.values().for_each(|a| a.revive(&device));
             });
-            Ok(Liquid { ready: false, initial_blur: Default::default(), hwnd, feed, pool, item, winrt: winrt_device, session, stale: false, token, surface, previous: None, blended: None, visual, size: std::cell::Cell::new(size), drawn: Default::default(), visible, device })
+            Ok(Liquid { ready: false, initial_blur: Default::default(), hwnd, feed, pool, item, winrt: winrt_device, session, stale: false, token, surface, previous: None, blended: None, visual, pad, size: std::cell::Cell::new(size), drawn: Default::default(), visible, device })
         }
     }
 
@@ -1393,7 +1408,7 @@ fn draw_areas(f: &Feed, changed: &[isize]) -> Result<()> {
                 continue;
             }
             // (With room round it: see `Area::pad`.)
-            wr = RECT { left: wr.left - a.pad, top: wr.top - a.pad, right: wr.right + a.pad, bottom: wr.bottom + a.pad };
+            wr = grown(wr, a.pad);
             // Drawn by a copy of a display it's on, or if none of them is, by any.
             let copied = |m: &RECT| overlap(&wr, m);
             if !copied(&f.monitor) && others.iter().any(|o| o.try_borrow().is_ok_and(|o| copied(&o.monitor) && o.ready())) {
@@ -1414,9 +1429,11 @@ fn draw_areas(f: &Feed, changed: &[isize]) -> Result<()> {
             if a.blank.get() {
                 clear(&a.surface.borrow().0)?;
             }
-            // Across two displays, each draws its own part.
-            for m in displays_under(wr) {
-                let on = RECT { left: wr.left.max(m.left), top: wr.top.max(m.top), right: wr.right.min(m.right), bottom: wr.bottom.min(m.bottom) };
+            // Across two displays, each draws its own part. (On one, all of it: past the display's
+            // edge its last pixels go on.)
+            let displays = displays_under(wr);
+            for &m in &displays {
+                let on = if displays.len() == 1 { wr } else { RECT { left: wr.left.max(m.left), top: wr.top.max(m.top), right: wr.right.min(m.right), bottom: wr.bottom.min(m.bottom) } };
                 if on.right <= on.left || on.bottom <= on.top {
                     continue;
                 }
@@ -1504,7 +1521,7 @@ fn paint(f: &Feed, of: (Part, bool), instead: Option<&Wall>, surface: &Compositi
             // theme, the dock's by what's behind it.)
             let look = f.looks[of.0 as usize];
             e.set(&look, if of.1 { look.panels_light } else { look.light }, f.s)?;
-            let output = e.tone.GetOutput()?;
+            let output = e.edges.GetOutput()?;
             e.blur.SetInput(0, &screen, true);
             let (x, y) = (at.x as f32, at.y as f32);
             let area = D2D_RECT_F { left: x, top: y, right: x + size.0 as f32, bottom: y + size.1 as f32 };
@@ -1631,8 +1648,8 @@ fn a_window_larger_than_its_display_is_still_on_it() {
 fn only_what_the_region_shows_is_copied() {
     let window = RECT { left: 100, top: 800, right: 900, bottom: 1000 };
     let region = RECT { left: 200, top: 120, right: 600, bottom: 200 };
-    assert_eq!(shown_part(window, region, 10), RECT { left: 290, top: 910, right: 710, bottom: 1000 });
-    assert!(holds(&window, &shown_part(window, region, 10)) && !holds(&shown_part(window, region, 10), &window));
+    assert_eq!(shown_part(window, region, 10), RECT { left: 290, top: 910, right: 710, bottom: 1010 });
+    assert!(holds(&grown(window, 10), &shown_part(window, region, 10)) && !holds(&shown_part(window, region, 10), &window));
 }
 
 #[test]

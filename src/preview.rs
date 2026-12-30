@@ -744,7 +744,6 @@ impl Preview {
 
     fn place_panel(&mut self, now: [f32; 4]) {
         self.now = now;
-        crate::lens::panel_at(self.hwnd, now);
         let _ = self.panel.SetOffset(v3(now[0], now[1], 0.0));
         let _ = self.panel.SetSize(v2(now[2], now[3]));
     }

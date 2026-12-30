@@ -435,7 +435,6 @@ impl Stage {
         self.frame = frame;
         self.panel = panel;
         self.window.set(hwnd.0 as isize);
-        self.lens_at();
         self.from = from;
         self.from_r = from_r;
         unsafe {
@@ -497,15 +496,6 @@ impl Stage {
     /// The panel moved or changed size inside the window, which stays put (screen pixels).
     pub fn set_panel(&mut self, panel: RECT) {
         self.panel = panel;
-        self.lens_at();
-    }
-
-    /// Where the panel rests in its window, for Liquid glass's lens.
-    fn lens_at(&self) {
-        let r = self.local(self.panel);
-        if self.window.get() != 0 {
-            crate::lens::panel_at(HWND(self.window.get() as *mut _), [r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32]);
-        }
     }
 
     /// Open, and done growing.

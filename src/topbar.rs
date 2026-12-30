@@ -1898,7 +1898,7 @@ impl Bar {
                     let body = c.CreateSpriteVisual()?;
                     host.Children()?.InsertAtTop(&body)?;
                     under.InsertAtTop(&host)?;
-                    crate::lens::add(&c, self.hwnd, &host, &body, None, crate::lens::Kind::Bar, key.1, key.2, &[]);
+                    crate::lens::add(&c, self.hwnd, &host, &body, key.1, key.2);
                     self.capsules.push((key, host.clone()));
                     host
                 }

@@ -64,6 +64,7 @@ mod power;
 mod trayicon;
 mod search;
 mod settings;
+mod slab;
 mod filedrop;
 mod folders;
 mod setup;

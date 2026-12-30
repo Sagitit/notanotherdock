@@ -86,6 +86,7 @@ impl Dock {
         // are still being put in.)
         if !self.visuals.assembling {
             self.visuals.shines.get_mut().retain(|p| p.plate.Parent().is_ok());
+            self.visuals.bent.get_mut().retain(|p| p.plate.Parent().is_ok());
         }
     }
 
@@ -273,7 +274,6 @@ impl Dock {
     /// step. True if its width changed (the dock lays itself out again around it).
     pub(super) fn redraw_widget(&mut self, i: usize) -> bool {
         let drawn = self.draw_widget_now(i);
-        self.place_lenses();
         drawn
     }
 

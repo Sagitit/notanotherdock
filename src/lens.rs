@@ -1,20 +1,9 @@
-//! Liquid glass's lens: each piece of glass gets a picture of the screen behind it, bent by a
-//! pixel shader on the graphics card (`lens.hlsl`), frosted, coloured and with its shadow.
-//!
-//! Only the bent rim is drawn here. Inside it the live copy underneath shows, which Windows keeps
-//! fixed to the screen however its piece moves: what's behind the glass is right in every picture.
-//! The copy has the same frost, colour and shade (`liquid::paint`), so the two can't be told
-//! apart where they meet.
-//!
-//! The rim's picture is of where the piece rests, and is only drawn again when something changes
-//! behind it or it rests somewhere else. While the piece is anywhere but where the picture was
-//! drawn for (moving, growing, sliding away), the picture is out of sight: an expression on the
-//! compositor says so, so it's true in every picture without this thread doing anything.
-//! (One of the dock's own pieces may be a short way off and still show its picture, stretched to
-//! it: see `give`.)
+//! Liquid glass drawn by a pixel shader on the graphics card (`lens.hlsl`): a picture of the
+//! screen behind a piece of glass, bent at its edge, frosted and coloured. For glass that stays
+//! where it is: the capsules on the top bar and the cards on the desktop. (The dock's own glass
+//! and the pop-ups' are bent by Windows as they move: see `slab`.)
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -35,12 +24,8 @@ use windows::core::*;
 /// What a piece of glass is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
-    /// One of the dock's own pieces: clear glass, placed in the dock window.
-    Dock,
-    /// A loose piece on a pop-up, placed on the pop-up's panel.
+    /// A whole card, drawn into a picture of its own.
     Card,
-    /// A whole pop-up panel: more frosted for its words, and no shadow (its window ends at it).
-    Panel,
     /// A widget's capsule on the top bar, which has its own blur and shade behind it: only the
     /// bent rim is drawn, and the bar shows through the middle.
     Bar,
@@ -82,76 +67,28 @@ struct Optics {
     ring: bool,
     /// Colour boost, dimming of what's bright, milkiness, edge glow.
     tone: [f32; 4],
-    /// Shadow strength, reach, drop, and how much of a rim-only piece's edge shows (0: the whole
+    /// Shadow strength, reach, drop (none here: what's round the glass isn't drawn), and how much of a rim-only piece's edge shows (0: the whole
     /// piece is drawn).
     shade: [f32; 4],
-}
-
-/// The bevel's width: as wide as the corner is round, within reason, and never past the middle.
-/// (Small pieces get a band wide enough to see.)
-fn band(radius: f32, half: f32, s: f32) -> f32 {
-    (radius.min(half).max(0.0) * 0.9).clamp(12.0 * s, 24.0 * s).min(half).max(1.0)
-}
-
-/// The bend Windows draws for a piece `w` by `h` while the lens's picture isn't on it: the band it
-/// lies in, and how far out from under the glass the rim shows what's there (about what the lens
-/// does across that band).
-pub fn moving_rim(radius: f32, w: f32, h: f32, s: f32, bend: f32) -> (f32, f32) {
-    let band = band(radius, w.min(h) * 0.5, s);
-    (band, (0.4 * band * 1.3 * bent(bend)).min(band))
 }
 
 /// Everything about how a piece `w` by `h`, with corners `radius` round, is drawn at scale `s`.
 fn optics(kind: Kind, look: Look, radius: f32, w: f32, h: f32, s: f32) -> Optics {
     let half = w.min(h) * 0.5;
     let radius = radius.min(half).max(0.0);
-    let band = band(radius, half, s);
-    let thick = band * 1.3 * bent(look.bend);
-    let own = matches!(kind, Kind::Dock | Kind::Bar);
-    let light = if own { look.light } else { look.panels_light };
+    let band = crate::slab::band(radius, half, s);
+    let thick = band * 1.3 * crate::slab::thickness(look.bend);
+    let light = if kind == Kind::Bar { look.light } else { look.panels_light };
     // One material: the same frost, colour and shade whatever the piece is.
     let sigma = look.blur * s;
     let tone = [look.vivid, if light { 0.0 } else { look.dim }, if light { look.milk } else { 0.0 }, 0.42];
-    // Only loose pieces cast a shadow: the dock's window and a panel's end at their glass, and
-    // would cut it off square. A small piece casts less of one.
-    let strength = if kind == Kind::Card { 0.13 * (h / (56.0 * s)).min(1.0) } else { 0.0 };
-    let strength = if light { strength * 0.7 } else { strength };
-    // (It has to be gone by the picture's edge, or the edge shows as a square step.)
-    let drop = 3.0 * s;
-    let reach = (margin(kind, s) - drop).max(1.0);
     let rim = if kind == Kind::Bar { 0.6 } else { 0.0 };
-    Optics { radius, band, thick, sigma, clear: (0.8, 0.0), ring: true, tone, shade: [strength, reach, drop, rim] }
+    Optics { radius, band, thick, sigma, clear: (0.8, 0.0), ring: true, tone, shade: [0.0, 1.0, 0.0, rim] }
 }
 
-/// How thick the glass is for the slider's `bend`. It shows from the first few steps (at 3,
-/// nearly half as much as at 24), every step further still adds some, and from 24 up it's in step
-/// with the slider.
-fn bent(bend: f32) -> f32 {
-    match bend.max(0.0) {
-        b if b <= 3.0 => b * 0.15,
-        b if b <= 24.0 => 0.45 + (b - 3.0) * (0.55 / 21.0),
-        b => (b / 24.0).min(2.0),
-    }
-}
-
-#[test]
-fn more_bend_on_the_slider_is_always_more_bend_and_never_less_than_before() {
-    let mut was = 0.0;
-    for step in 1..=48 {
-        let now = bent(step as f32);
-        assert!(now > was && now >= (step as f32 / 24.0).min(1.6), "{step}");
-        was = now;
-    }
-}
-
-/// The room a piece's picture has round it for its shadow (whole pixels).
-fn margin(kind: Kind, s: f32) -> f32 {
-    if kind == Kind::Card { (14.0 * s).round() } else { 0.0 }
-}
-
-/// The nine-grid inset along a side `side` long: the margin and the corner, never past the middle.
-fn inset(margin: f32, radius: f32, side: f32) -> f32 {
-    margin + (radius.ceil() + 2.0).min(((side - 1.0) * 0.5).floor()).max(0.0)
+/// The nine-grid inset along a side `side` long: the corner, never past the middle.
+fn inset(radius: f32, side: f32) -> f32 {
+    (radius.ceil() + 2.0).min(((side - 1.0) * 0.5).floor()).max(0.0)
 }
 
 /// How far outside a piece the screen shows in it, at the widest its bevel gets.
@@ -171,29 +108,20 @@ struct Piece {
     host: ContainerVisual,
     hwnd: isize,
     part: Part,
-    /// Where the picture was drawn for (X, Y, W, H), which its showing is tied to.
-    drawn_for: Option<CompositionPropertySet>,
-    /// The bend Windows draws itself, under the lens's picture.
-    rim: Option<SpriteVisual>,
     sprite: SpriteVisual,
     nine: CompositionNineGridBrush,
     surface: CompositionDrawingSurface,
-    kind: Kind,
     radius: f32,
     s: f32,
-    /// Where it rests (px): in the dock window, or on its panel.
+    /// Where it rests in its window (px).
     at: Cell<Option<[f32; 4]>>,
-    /// Where its panel is in the window, for a piece on a panel of its own (not the window's).
-    on: Cell<Option<(f32, f32)>>,
     /// What the picture shows now: the display pixels under the piece, and the look.
     painted: Cell<Option<([i32; 4], Look)>>,
     /// The display pixels it was last seen over, and when it last moved.
     seen: Cell<Option<[i32; 4]>>,
     changed: Cell<Instant>,
-    /// The display its picture came from, once the flat copy under it is gone.
+    /// The display its picture came from.
     drawn: Cell<Option<RECT>>,
-    /// Not to show (its panel has no glass of its own for now).
-    hidden: Cell<bool>,
     /// Light or dark by itself, whatever the dock is (a capsule on the top bar, whose words
     /// follow the wallpaper under the bar).
     light: Cell<Option<bool>>,
@@ -210,8 +138,6 @@ struct Piece {
 
 thread_local! {
     static PIECES: RefCell<Vec<Rc<Piece>>> = const { RefCell::new(Vec::new()) };
-    /// Each pop-up's panel, where it rests in its window (x, y, width, height).
-    static PANELS: RefCell<HashMap<isize, [f32; 4]>> = Default::default();
     /// Each part's (see `material`).
     static LOOKS: Cell<[Look; PARTS]> = Cell::new([Look::default(); PARTS]);
     static GPU: RefCell<Option<Gpu>> = const { RefCell::new(None) };
@@ -226,21 +152,12 @@ pub fn set_look(looks: [Look; PARTS]) {
     }
 }
 
-/// Gives the piece of glass `host`, whose live copy of the screen is `body`, a lens: its picture
-/// of the bent rim lies just over `body`, under the tint and the lit edge. `radius`: its corners
-/// (px). `under`: what `host` hangs from that may move it in the window (its window's whole picture,
-/// a panel it lies in). `rim`: the bend Windows draws itself (see `gfx::rim`), which shows
-/// whenever the lens's picture isn't where the piece is, so the edge stays bent on the move.
-#[allow(clippy::too_many_arguments)]
-pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisual, rim: Option<SpriteVisual>, kind: Kind, radius: f32, s: f32, under: &[&ContainerVisual]) {
+/// Gives the capsule `host` in window `hwnd` a lens: its picture of the bent rim lies over `body`.
+/// `radius`: its corners (px).
+pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisual, radius: f32, s: f32) {
     // Glass made anew (a new look, say) replaces its old lens and keeps its place.
     let was = remove(host);
-    if crate::access::opaque() {
-        return;
-    }
-    // The host owns the plain bend even if no lens comes. Tag it for show and remove.
-    let rim = rim.filter(|r| r.SetComment(&HSTRING::from(RIM)).and_then(|_| host.Children()?.InsertAbove(r, body)).is_ok());
-    if FAILED.get() {
+    if crate::access::opaque() || FAILED.get() {
         return;
     }
     let made = (|| -> Result<Piece> {
@@ -256,33 +173,23 @@ pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisu
         nine.SetSource(&source)?;
         let sprite = c.CreateSpriteVisual()?;
         sprite.SetBrush(&nine)?;
-        let m = margin(kind, s);
         sprite.SetRelativeSizeAdjustment(crate::gfx::v2(1.0, 1.0))?;
-        sprite.SetSize(crate::gfx::v2(2.0 * m, 2.0 * m))?;
-        sprite.SetOffset(crate::gfx::v3(-m, -m, 0.0))?;
         sprite.SetIsVisible(false)?;
-        // (A capsule on the top bar stays where it is.)
-        let drawn_for = (kind != Kind::Bar).then(|| tie(c, &sprite, rim.as_ref(), host, under, give(kind, s))).transpose()?;
-        host.Children()?.InsertAbove(&sprite, rim.as_ref().unwrap_or(body))?;
+        host.Children()?.InsertAbove(&sprite, body)?;
         Ok(Piece {
             host: host.clone(),
             hwnd: hwnd.0 as isize,
             part: Part::of(hwnd),
-            drawn_for,
-            rim: rim.clone(),
             sprite,
             nine,
             surface,
-            kind,
             radius,
             s,
             at: Cell::new(was.as_ref().and_then(|p| p.at.get())),
-            on: Cell::new(was.as_ref().and_then(|p| p.on.get())),
             painted: Cell::new(None),
             seen: Cell::new(None),
             changed: Cell::new(Instant::now()),
             drawn: Cell::new(None),
-            hidden: Cell::new(false),
             light: Cell::new(was.as_ref().and_then(|p| p.light.get())),
             born: Instant::now(),
             due: Cell::new(false),
@@ -301,119 +208,9 @@ pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisu
             crate::liquid::nudge();
         }
         Err(e) => {
-            if let Some(rim) = rim {
-                let _ = rim.StopAnimation(&HSTRING::from("Opacity"));
-                let _ = rim.SetOpacity(1.0);
-            }
             crate::health::log(&format!("liquid glass: a piece has no lens: {}", e.message()));
         }
     }
-}
-
-/// How far (px) a piece may be from where its picture was drawn for before the picture is gone:
-/// within a pixel it shows as it is, and fades over the next few.
-const NEAR: f32 = 1.0;
-const GONE: f32 = 4.0;
-
-/// The same for one of the dock's own pieces (DIPs). Its picture is stretched to the piece like
-/// a nine-grid and goes where it goes, so as icons grow under the mouse the edge stays as bright
-/// and as bent as at rest, showing what was behind a few pixels away until it's drawn again.
-const DOCK_NEAR: f32 = 80.0;
-const DOCK_GONE: f32 = 120.0;
-
-/// How far (px) a piece's picture stays on it: whole up to the first, gone from the second.
-fn give(kind: Kind, s: f32) -> (f32, f32) {
-    if kind == Kind::Dock { (DOCK_NEAR * s, DOCK_GONE * s) } else { (NEAR, GONE) }
-}
-
-/// A piece drawn over `was` and now over `under` can still show that picture.
-fn still_shows(kind: Kind, s: f32, was: [i32; 4], under: [i32; 4]) -> bool {
-    let near = give(kind, s).0;
-    was == under || was[0] != i32::MIN && (0..4).all(|i| (was[i].abs_diff(under[i]) as f32) <= near)
-}
-
-#[test]
-fn a_dock_pieces_picture_stays_on_it_while_icons_grow() {
-    let at = [500, 900, 300, 60];
-    assert!(still_shows(Kind::Dock, 1.0, at, [460, 900, 340, 60]));
-    assert!(!still_shows(Kind::Dock, 1.0, at, [500, 1000, 300, 60]));
-    assert!(!still_shows(Kind::Card, 1.0, at, [460, 900, 340, 60]));
-    assert!(!still_shows(Kind::Dock, 1.0, [i32::MIN; 4], at));
-}
-
-/// Has `sprite` show only while `host` is where, and as big as, its picture was drawn for, and
-/// `rim` only while it doesn't. The compositor sees to it in every picture, whatever moves the
-/// piece.
-fn tie(c: &Compositor, sprite: &SpriteVisual, rim: Option<&SpriteVisual>, host: &ContainerVisual, under: &[&ContainerVisual], (near, gone): (f32, f32)) -> Result<CompositionPropertySet> {
-    let drawn_for = c.CreatePropertySet()?;
-    for name in ["X", "Y", "W", "H"] {
-        drawn_for.InsertScalar(&HSTRING::from(name), -100_000.0)?;
-    }
-    // (How far the picture has faded in.)
-    drawn_for.InsertScalar(&HSTRING::from("F"), 1.0)?;
-    let shift = |axis: &str, at: &str, m: &str| {
-        let carried: String = (0..under.len()).map(|i| format!("u{i}.Offset.{axis} + ")).collect();
-        format!("Abs({carried}p.Offset.{axis} + p.TransformMatrix.{m} - q.{at})")
-    };
-    let far = format!(
-        "Max(Max({}, {}), Max(Abs(p.Size.X * p.TransformMatrix._11 - q.W), Abs(p.Size.Y * p.TransformMatrix._22 - q.H)))",
-        shift("X", "X", "_41"),
-        shift("Y", "Y", "_42"),
-    );
-    let shows = format!("q.F * Clamp(({gone:.1} - {far}) / {:.1}, 0, 1)", gone - near);
-    for (sprite, expr) in [(Some(sprite), shows.clone()), (rim, format!("1 - {shows}"))] {
-        let Some(sprite) = sprite else { continue };
-        let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
-        ex.SetReferenceParameter(&HSTRING::from("p"), host)?;
-        ex.SetReferenceParameter(&HSTRING::from("q"), &drawn_for)?;
-        for (i, carrier) in under.iter().enumerate() {
-            ex.SetReferenceParameter(&HSTRING::from(format!("u{i}")), *carrier)?;
-        }
-        sprite.StartAnimation(&HSTRING::from("Opacity"), &ex)?;
-    }
-    Ok(drawn_for)
-}
-
-const RIM: &str = "Harbor.Lens.Rim";
-
-#[test]
-#[ignore = "Needs interactive Windows composition"]
-fn plain_bend_follows_the_panel_without_graphics() -> Result<()> {
-    use windows::Win32::System::WinRT::*;
-    let _queue = unsafe { CreateDispatcherQueueController(DispatcherQueueOptions {
-        dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
-        threadType: DQTYPE_THREAD_CURRENT,
-        apartmentType: DQTAT_COM_STA,
-    })? };
-    let c = Compositor::new()?;
-    let host = c.CreateContainerVisual()?;
-    let body = c.CreateSpriteVisual()?;
-    host.Children()?.InsertAtTop(&body)?;
-    assert!(crate::liquid::graphics().is_none());
-    for _ in 0..2 {
-        let rim = c.CreateSpriteVisual()?;
-        add(&c, HWND::default(), &host, &body, Some(rim.clone()), Kind::Panel, 8.0, 1.0, &[]);
-        assert_eq!(host.Children()?.Count()?, 2);
-        show(&host, false);
-        assert!(!rim.IsVisible()?);
-        show(&host, true);
-        assert!(rim.IsVisible()?);
-    }
-    forget(&host);
-    assert_eq!(host.Children()?.Count()?, 1);
-    Ok(())
-}
-
-fn plain_rim(host: &ContainerVisual) -> Option<Visual> {
-    let it = host.Children().ok()?.First().ok()?;
-    while it.HasCurrent().ok()? {
-        let child = it.Current().ok()?;
-        if child.Comment().is_ok_and(|name| name == RIM) {
-            return Some(child);
-        }
-        it.MoveNext().ok()?;
-    }
-    None
 }
 
 /// Takes `host`'s lens away, if it has one.
@@ -422,18 +219,9 @@ fn remove(host: &ContainerVisual) -> Option<Rc<Piece>> {
         let mut p = p.borrow_mut();
         let i = p.iter().position(|p| p.host == *host)?;
         Some(p.remove(i))
-    });
-    let Some(piece) = piece else {
-        if let Some(rim) = plain_rim(host) {
-            let _ = host.Children().and_then(|k| k.Remove(&rim));
-        }
-        return None;
-    };
+    })?;
     if let Ok(children) = host.Children() {
         let _ = children.Remove(&piece.sprite);
-        if let Some(rim) = &piece.rim {
-            let _ = children.Remove(rim);
-        }
     }
     Some(piece)
 }
@@ -454,25 +242,10 @@ pub fn light(host: &ContainerVisual, light: bool) {
 /// The windows other than docks and pop-ups that have glass of their own (the top bar), to be
 /// watched for changes behind them.
 pub fn windows_of_their_own() -> Vec<isize> {
-    let mut all: Vec<isize> = PIECES.with(|p| p.borrow().iter().filter(|p| p.kind == Kind::Bar).map(|p| p.hwnd).collect());
+    let mut all: Vec<isize> = PIECES.with(|p| p.borrow().iter().map(|p| p.hwnd).collect());
     all.sort_unstable();
     all.dedup();
     all
-}
-
-/// Shows or hides `host`'s lens.
-pub fn show(host: &ContainerVisual, visible: bool) {
-    PIECES.with(|p| {
-        if let Some(p) = p.borrow().iter().find(|p| p.host == *host) {
-            p.hidden.set(!visible);
-            let _ = p.sprite.SetIsVisible(visible && p.drawn.get().is_some());
-            if let Some(rim) = &p.rim {
-                let _ = rim.SetIsVisible(visible);
-            }
-        } else if let Some(rim) = plain_rim(host) {
-            let _ = rim.SetIsVisible(visible);
-        }
-    });
 }
 
 /// The glass now in window `hwnd` is on its way out (the window is being built afresh): it
@@ -596,19 +369,13 @@ fn read_back(device: &ID3D11Device, texture: &ID3D11Texture2D, (w, h): (u32, u32
     }
 }
 
-/// The piece `host` rests at `rect` (x, y, width, height, px): in the dock window, or on its
-/// panel.
+/// The capsule `host` rests at `rect` (x, y, width, height, px) in its window.
 pub fn place(host: &ContainerVisual, rect: [f32; 4]) {
-    // One of the dock's own pieces is drawn again where it now is while it's still moving (its
-    // picture would otherwise be of where it rested): asked for at once, not after it stops.
-    let mut live = false;
     let moved = PIECES.with(|p| {
         p.borrow().iter().find(|p| p.host == *host).is_some_and(|p| {
-            let moved = p.at.get() != Some(rect);
+            let moved = p.at.replace(Some(rect)) != Some(rect);
             if moved {
-                p.at.set(Some(rect));
                 p.changed.set(Instant::now());
-                live = p.kind == Kind::Dock && p.drawn.get().is_some();
             }
             moved
         })
@@ -616,91 +383,17 @@ pub fn place(host: &ContainerVisual, rect: [f32; 4]) {
     if moved {
         crate::liquid::nudge_later(SETTLE);
     }
-    if live {
-        thread_local!(static ASKED: Cell<Option<Instant>> = const { Cell::new(None) });
-        // (Once for all the pieces that move together.)
-        if ASKED.get().is_none_or(|at| at.elapsed() >= Duration::from_millis(2)) {
-            ASKED.set(Some(Instant::now()));
-            crate::liquid::nudge();
-        }
-    }
-}
-
-/// The panel `host`'s piece is on is at (x, y) in the window, not where the window's panel is.
-pub fn on_panel(host: &ContainerVisual, at: (f32, f32)) {
-    PIECES.with(|p| {
-        if let Some(p) = p.borrow().iter().find(|p| p.host == *host) {
-            p.on.set(Some(at));
-        }
-    });
-}
-
-/// Pop-up `hwnd`'s panel rests at `rect` (x, y, width, height) in its window.
-pub fn panel_at(hwnd: HWND, rect: [f32; 4]) {
-    let new = PANELS.with(|p| p.borrow_mut().insert(hwnd.0 as isize, rect)) != Some(rect);
-    if new {
-        let mut drawn = true;
-        PIECES.with(|p| {
-            for p in p.borrow().iter().filter(|p| p.hwnd == hwnd.0 as isize) {
-                p.changed.set(Instant::now());
-                drawn &= p.drawn.get().is_some();
-            }
-        });
-        // (A panel just opening gets its first pictures at once.)
-        if drawn {
-            crate::liquid::nudge_later(SETTLE);
-        } else {
-            crate::liquid::nudge();
-        }
-    }
 }
 
 impl Piece {
-    /// Its picture is for somewhere else than where it is: the compositor's own bend shows.
-    fn unplaced(&self) {
-        if let Some(drawn_for) = &self.drawn_for {
-            let _ = drawn_for.InsertScalar(&HSTRING::from("X"), -100_000.0);
-        }
-    }
-
-    /// Fades the new picture in over the compositor's own bend, gently enough not to be seen.
-    fn fade_in(&self) {
-        let Some(drawn_for) = &self.drawn_for else { return };
-        let _ = (|| -> Result<()> {
-            let fade = drawn_for.Compositor()?.CreateScalarKeyFrameAnimation()?;
-            fade.InsertKeyFrame(0.0, 0.0)?;
-            fade.InsertKeyFrame(1.0, 1.0)?;
-            fade.SetDuration(windows::Foundation::TimeSpan { Duration: FADE_IN.as_nanos() as i64 / 100 })?;
-            drawn_for.StartAnimation(&HSTRING::from("F"), &fade)
-        })();
-    }
-
     /// Throws its picture away: it's of something that may be gone.
     fn forget(&self) {
         if self.drawn.take().is_none() {
             return;
         }
-        self.unplaced();
         let _ = self.sprite.SetIsVisible(false);
         self.painted.set(None);
         self.due.set(false);
-    }
-
-    /// Where it rests in its window (x, y, width, height).
-    fn rest(&self) -> Option<[f32; 4]> {
-        let panel = || PANELS.with(|p| p.borrow().get(&self.hwnd).copied());
-        match self.kind {
-            Kind::Dock | Kind::Bar => self.at.get(),
-            Kind::Panel => self.at.get().or_else(panel),
-            Kind::Card => {
-                let [x, y, w, h] = self.at.get()?;
-                let (px, py) = match self.on.get() {
-                    Some(on) => on,
-                    None => panel().map(|p| (p[0], p[1]))?,
-                };
-                Some([px + x, py + y, w, h])
-            }
-        }
     }
 }
 
@@ -709,7 +402,6 @@ fn prune() {
     PIECES.with(|p| {
         p.borrow_mut().retain(|p| unsafe { IsWindow(HWND(p.hwnd as *mut _)) }.as_bool() && (p.host.Parent().is_ok() || p.born.elapsed() < Duration::from_secs(2)));
     });
-    PANELS.with(|p| p.borrow_mut().retain(|h, _| unsafe { IsWindow(HWND(*h as *mut _)) }.as_bool()));
 }
 
 /// The display's picture the lenses are drawn from, and where the display is on the screen.
@@ -718,11 +410,9 @@ pub struct Screen<'a> {
     pub monitor: RECT,
 }
 
-/// A piece that just moved is drawn once it has stayed put this long, past the end of any glide
-/// (its picture goes with it meanwhile): drawing during a movement costs the screen a frame.
+/// A piece that just moved is drawn once it has stayed put this long, past the end of any glide:
+/// drawing during a movement costs the screen a frame.
 const SETTLE: Duration = Duration::from_millis(100);
-/// How long the lens's picture takes to fade in once it's drawn anew.
-const FADE_IN: Duration = Duration::from_millis(120);
 
 /// Draws the pictures that are out of date, for the pieces on `screen`'s display: all of window
 /// `changed`'s (something changed behind it), and any that rest somewhere new. True while some
@@ -743,7 +433,7 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
             piece.forget();
             continue;
         }
-        let Some([x, y, w, h]) = piece.rest() else { continue };
+        let Some([x, y, w, h]) = piece.at.get() else { continue };
         if w < 4.0 || h < 4.0 {
             continue;
         }
@@ -785,17 +475,9 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
                 continue;
             }
         }
-        // On the move: drawn again once it rests (its picture is out of sight until then). Not
-        // one of the dock's own moving a short way, as icons grow: that's drawn as it goes, so
-        // what shows in its edge is what's behind it now.
-        let along = piece.kind == Kind::Dock && piece.drawn.get().is_some() && painted.is_some_and(|(was, _)| still_shows(piece.kind, piece.s, was, under));
-        if !along && painted.is_some_and(|(was, l)| l == look && was != under) && piece.changed.get().elapsed() < SETTLE {
-            // (The window it's on may be what moves, which the compositor can't see. Its picture
-            // counts for nowhere now, so that it's drawn again even back where it was.)
-            piece.unplaced();
-            if piece.drawn_for.is_none() {
-                let _ = piece.sprite.SetIsVisible(false);
-            }
+        // On the move: drawn again once it rests.
+        if painted.is_some_and(|(was, l)| l == look && was != under) && piece.changed.get().elapsed() < SETTLE {
+            let _ = piece.sprite.SetIsVisible(false);
             piece.painted.set(Some(([i32::MIN; 4], look)));
             waiting = true;
             continue;
@@ -815,29 +497,11 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
                 return false;
             }
         }
-        if let Some(drawn_for) = &piece.drawn_for {
-            // (In the window's own pixels, as it was asked to rest there.)
-            for (name, value) in ["X", "Y", "W", "H"].into_iter().zip([x, y, w, h]) {
-                let _ = drawn_for.InsertScalar(&HSTRING::from(name), value);
-            }
-        }
-        // (A loose card's place is counted on its panel.)
-        if let (Kind::Card, Some(drawn_for), Some(at)) = (piece.kind, &piece.drawn_for, piece.at.get()) {
-            let _ = drawn_for.InsertScalar(&HSTRING::from("X"), at[0]);
-            let _ = drawn_for.InsertScalar(&HSTRING::from("Y"), at[1]);
-        }
-        // (Not when only what's behind it changed.)
-        // (Nor when the one it replaces was still showing: fading would take the edge away first.)
-        if painted.is_none_or(|(was, _)| !still_shows(piece.kind, piece.s, was, under)) || piece.drawn.get().is_none() {
-            piece.fade_in();
-        }
         piece.painted.set(Some((under, look)));
         piece.drawn.set(Some(m));
         piece.due.set(false);
         piece.at_time.set(Instant::now());
-        if !piece.hidden.get() {
-            let _ = piece.sprite.SetIsVisible(true);
-        }
+        let _ = piece.sprite.SetIsVisible(true);
     }
     waiting
 }
@@ -887,8 +551,6 @@ pub fn still(backdrop: &Backdrop, under: [i32; 4], radius: f32, s: f32, mirrored
     }
     let look = LOOKS.get()[Part::Desktop as usize];
     let mut o = optics(Kind::Card, look, radius, under[2] as f32, under[3] as f32, s);
-    // (The card's picture has its own shadow round it.)
-    o.shade[0] = 0.0;
     // A desktop card is as soft as it always was, in the wallpaper's own colours (the card's tint
     // goes over it); only its edge is sharp enough to show the bend.
     o.sigma = 22.0 * s;
@@ -1116,14 +778,13 @@ impl Gpu {
 /// False: it came out black and wasn't put there (see [`came_out_black`]).
 fn draw(device: &ID3D11Device, screen: &ID3D11Texture2D, piece: &Piece, under: [i32; 4], mirrored: bool, look: Look) -> Result<bool> {
     let (w, h) = (under[2] as f32, under[3] as f32);
-    let o = optics(piece.kind, look, piece.radius, w, h, piece.s);
-    let m = margin(piece.kind, piece.s);
+    let o = optics(Kind::Bar, look, piece.radius, w, h, piece.s);
     let (picture, size) = GPU.with(|g| -> Result<_> {
         let mut g = g.borrow_mut();
         if g.as_ref().is_none_or(|g| g.device != *device) {
             *g = Some(Gpu::new(device).inspect_err(|_| FAILED.set(true))?);
         }
-        g.as_mut().ok_or_else(|| Error::from(E_FAIL))?.render(screen, under, m as i32, &o, piece.s, mirrored)
+        g.as_mut().ok_or_else(|| Error::from(E_FAIL))?.render(screen, under, 0, &o, piece.s, mirrored)
     })?;
     if came_out_black(device, &picture.texture, size, piece) {
         return Ok(false);
@@ -1133,7 +794,7 @@ fn draw(device: &ID3D11Device, screen: &ID3D11Texture2D, piece: &Piece, under: [
         piece.surface.Resize(windows::Graphics::SizeInt32 { Width: size.0 as i32, Height: size.1 as i32 })?;
         piece.size.set(size);
     }
-    let (across, down) = (inset(m, o.radius, w), inset(m, o.radius, h));
+    let (across, down) = (inset(o.radius, w), inset(o.radius, h));
     if piece.insets.replace((across, down)) != (across, down) {
         piece.nine.SetInsetsWithValues(across, down, across, down)?;
     }
@@ -1270,33 +931,25 @@ mod tests {
     #[test]
     fn the_bevel_never_passes_the_middle_and_the_grid_keeps_it() {
         for (w, h, r, s) in [(600.0, 70.0, 26.0, 1.0), (40.0, 40.0, 20.0, 2.0), (300.0, 12.0, 6.0, 1.25), (9.0, 9.0, 0.0, 1.0)] {
-            for kind in [Kind::Dock, Kind::Card, Kind::Panel] {
+            for kind in [Kind::Bar, Kind::Card] {
                 let o = optics(kind, Look::default(), r, w, h, s);
                 assert!(o.band <= w.min(h) * 0.5 + 0.01 && o.radius <= w.min(h) * 0.5, "{o:?}");
-                let m = margin(kind, s);
-                assert!(2.0 * inset(m, o.radius, w) < w + 2.0 * m && 2.0 * inset(m, o.radius, h) < h + 2.0 * m);
+                assert!(2.0 * inset(o.radius, w) < w && 2.0 * inset(o.radius, h) < h);
                 assert!(reach(&o) as f32 >= o.thick);
             }
         }
     }
 
     #[test]
-    fn only_loose_glass_has_a_shadow_and_dark_glass_dims() {
+    fn dark_glass_dims_and_the_bend_follows_its_slider() {
         let dark = Look::default();
         let light = Look { light: true, panels_light: true, ..dark };
-        assert_eq!(optics(Kind::Panel, dark, 20.0, 300.0, 200.0, 1.0).shade[0], 0.0);
-        assert_eq!(optics(Kind::Dock, dark, 20.0, 300.0, 70.0, 1.0).shade[0], 0.0);
-        assert!(optics(Kind::Card, dark, 12.0, 100.0, 24.0, 1.0).shade[0] < optics(Kind::Card, dark, 20.0, 300.0, 64.0, 1.0).shade[0]);
-        assert!(optics(Kind::Card, dark, 20.0, 300.0, 200.0, 1.0).shade[0] > 0.0);
-        assert!(optics(Kind::Dock, dark, 20.0, 300.0, 70.0, 1.0).tone[1] > 0.0);
-        assert_eq!(optics(Kind::Dock, light, 20.0, 300.0, 70.0, 1.0).tone[1], 0.0);
-        // One material: a pop-up's glass is the dock's.
-        let (panel, dock) = (optics(Kind::Panel, dark, 20.0, 300.0, 200.0, 1.0), optics(Kind::Dock, dark, 20.0, 300.0, 200.0, 1.0));
-        assert_eq!((panel.sigma, panel.tone, panel.band, panel.thick), (dock.sigma, dock.tone, dock.band, dock.thick));
-        // A few steps of bend already show: a few pixels at the edge of a small menu's piece.
-        assert!(optics(Kind::Card, Look { bend: 3.0, ..dark }, 8.0, 200.0, 36.0, 1.0).thick > 6.0);
+        assert!(optics(Kind::Bar, dark, 20.0, 300.0, 70.0, 1.0).tone[1] > 0.0);
+        assert_eq!(optics(Kind::Bar, light, 20.0, 300.0, 70.0, 1.0).tone[1], 0.0);
+        // A few steps of bend already show: a few pixels at the edge of a small piece.
+        assert!(optics(Kind::Bar, Look { bend: 3.0, ..dark }, 8.0, 200.0, 36.0, 1.0).thick > 6.0);
         // No bend asked for, none given.
-        assert_eq!(optics(Kind::Dock, Look { bend: 0.0, ..dark }, 20.0, 300.0, 70.0, 1.0).thick, 0.0);
+        assert_eq!(optics(Kind::Bar, Look { bend: 0.0, ..dark }, 20.0, 300.0, 70.0, 1.0).thick, 0.0);
     }
 
     #[test]

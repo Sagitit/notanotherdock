@@ -137,8 +137,6 @@ impl Sheet {
         let mut shards = crate::gfx::Shards::new(c, &panel)?;
         shards.dress(at.gfx, &crate::config::Config::load().0, s);
         let tint = if at.dark { Color { A: 168, R: 34, G: 34, B: 38 } } else { Color { A: 184, R: 246, G: 246, B: 248 } };
-        // (Where it rests once it has come up: see `slide`.)
-        shards.on = Some(place);
         shards.show(at.gfx, &panel, &[Shard::new(D2D_RECT_F { left: 0.0, top: 0.0, right: (size.0 * s).round(), bottom: (size.1 * s).round() }, ROUND * s, tint)]);
         let frame = c.CreateSpriteVisual()?;
         frame.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;

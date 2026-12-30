@@ -422,6 +422,16 @@ struct Shine {
     follow: bool,
 }
 
+/// The body of a piece of the dock's glass, to bend again when the slider moves (see
+/// `Dock::rebend`). Let go like [`Shine`].
+struct Bent {
+    plate: ContainerVisual,
+    body: SpriteVisual,
+    mask: CompositionBrush,
+    r: f32,
+    s: f32,
+}
+
 struct Leaving {
     ghost: ContainerVisual,
     /// The window's height it was laid out in, and when it was set aside.
@@ -443,6 +453,7 @@ struct DockVisuals {
     /// they're on, its piece of glass, the corners, the scale, and whether the pointer's light
     /// gathers on it.
     shines: std::cell::RefCell<Vec<Shine>>,
+    bent: std::cell::RefCell<Vec<Bent>>,
     /// How high the dock window was when the scene on screen was built.
     built_h: f32,
     mask: Option<CompositionNineGridBrush>,
@@ -1356,6 +1367,7 @@ impl Dock {
         let radius = self.corner_px(&m);
         self.visuals.clips.get_mut().clear();
         self.visuals.shines.get_mut().clear();
+        self.visuals.bent.get_mut().clear();
         self.visuals.mask = Some(self.gfx.rounded_brush(radius, None)?);
         self.visuals.tint = Some(c.CreateColorBrushWithColor(color(self.cfg.glass().tint))?);
         self.visuals.g = Some(g.clone());
@@ -2747,33 +2759,6 @@ impl Dock {
         self.layout = l;
         // Pills that came, moved or resized while search is open stay inside the dock.
         if self.search.bar.is_some() { self.follow_squash(); }
-        self.place_lenses();
-    }
-
-    /// Tells Liquid glass's lenses where each piece of the dock's glass is: where it rests, or
-    /// under the mouse where magnification has it, so its edge shows what's behind it there.
-    fn place_lenses(&self) {
-        if self.visuals.liquid.is_none() || self.cfg.layout.dock_edge.side() {
-            return;
-        }
-        let m = self.metrics();
-        let off = self.rest_offset();
-        let grown = self.pointer.hovering.then_some(&self.layout);
-        let put = |host: &ContainerVisual, left: f32, width: f32| {
-            if left.is_finite() && width.is_finite() {
-                crate::lens::place(host, [left + off.X, m.win_h - m.plate_h + off.Y, width, m.plate_h]);
-            }
-        };
-        if let Some(plate) = &self.visuals.plate {
-            let (l, r) = grown.map_or((self.visuals.pl, self.visuals.pr), |g| g.plate_edges(self.cfg.layout.pill_spacing == 0.0));
-            put(plate, l, r - l);
-        }
-        if let Some(st) = &self.status {
-            put(&st.island, grown.map_or(st.tl, |g| g.status_left), st.tw);
-        }
-        for (i, w) in self.strip.slots.iter().enumerate() {
-            put(&w.island, grown.and_then(|g| g.widget_left.get(i).copied()).unwrap_or(w.rest_l), w.gw);
-        }
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<usize> {
@@ -3311,7 +3296,6 @@ impl Dock {
         } else {
             let _ = self.gfx.root.SetOffset(rest);
         }
-        self.place_lenses();
     }
 
     fn move_to_rest(&self) {
@@ -5212,6 +5196,7 @@ impl Dock {
             liquid.redraw();
             crate::lens::stale();
             crate::liquid::refresh();
+            self.rebend();
         }
         self.relight();
         // (Made again on the next hover, with the new glass.)

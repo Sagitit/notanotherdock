@@ -8,7 +8,7 @@
 //! - a faint dark hairline right at the edge, which keeps the shape clear over pale backgrounds.
 
 use crate::gfx::Gfx;
-use windows::UI::Composition::{CompositionNineGridBrush, CompositionStretch, SpriteVisual, VisualCollection};
+use windows::UI::Composition::{CompositionNineGridBrush, CompositionStretch, ContainerVisual, SpriteVisual, VisualCollection};
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::core::*;
 
@@ -110,6 +110,110 @@ pub fn lit_edge(gfx: &Gfx, on: &VisualCollection, r: f32, s: f32, rim: f32, each
     layer.SetRelativeSizeAdjustment(windows::Foundation::Numerics::Vector2 { X: 1.0, Y: 1.0 })?;
     on.InsertAtTop(&layer)?;
     Ok(vec![layer])
+}
+
+/// How strong the glow of `sheen` is, and how far in it reaches (px at 100%).
+const SHEEN: f32 = 0.25;
+const SHEEN_IN: f32 = 4.0;
+/// The shadow under a loose piece of glass: how strong, how far it reaches and falls.
+const SHADOW: f32 = 0.13;
+const SHADOW_ROOM: f32 = 14.0;
+const SHADOW_DROP: f32 = 3.0;
+
+/// How far outside a square `2 * half` wide with corners `r` round a spot is, counted from its
+/// middle, and which way is out.
+fn outside(x: f32, y: f32, half: f32, r: f32) -> (f32, f32, f32) {
+    let (qx, qy) = (x.abs() - (half - r), y.abs() - (half - r));
+    let (d, nx, ny) = if qx > 0.0 && qy > 0.0 {
+        let l = (qx * qx + qy * qy).sqrt();
+        (l - r, qx / l, qy / l)
+    } else if qx > qy {
+        (qx - r, 1.0, 0.0)
+    } else {
+        (qy - r, 0.0, 1.0)
+    };
+    (d, nx * x.signum(), ny * y.signum())
+}
+
+/// The picture of `sheen`, white: premultiplied BGRA, its side and the nine-grid's inset.
+fn sheen_pixels(r: f32, s: f32) -> (Vec<u8>, u32, f32) {
+    // (Wide enough for the glow, but hardly wider than the corners a small piece has.)
+    let k = r.max((SHEEN_IN * 2.5 * s).min(2.0 * r)).ceil().max(1.0) + 1.0;
+    let side = 2 * k as u32 + 1;
+    let half = side as f32 / 2.0;
+    let mut out = vec![0u8; (side * side * 4) as usize];
+    for (i, px) in out.chunks_exact_mut(4).enumerate() {
+        let (d, nx, ny) = outside((i as u32 % side) as f32 + 0.5 - half, (i as u32 / side) as f32 + 0.5 - half, half, r);
+        let f = nx * LIGHT.0 + ny * LIGHT.1;
+        let lit = if f > 0.0 { f * f } else { BACK * f * f };
+        let depth = (-d).max(0.0);
+        // (Gone by the middle, which is stretched.)
+        let glow = (-depth / (SHEEN_IN * s)).exp() * (1.0 - depth / k).max(0.0);
+        let v = ((0.5 - d).clamp(0.0, 1.0) * SHEEN * glow * (0.25 + 0.75 * lit) * 255.0).round() as u8;
+        px.fill(v);
+    }
+    (out, side, k)
+}
+
+/// The picture of `shadow`, black and nothing under the glass: its side and the inset.
+fn shadow_pixels(r: f32, s: f32) -> (Vec<u8>, u32, f32) {
+    let room = (SHADOW_ROOM * s).round();
+    let k = r.ceil().max(1.0) + 1.0;
+    let side = 2 * (k + room) as u32 + 1;
+    let (mid, half) = (side as f32 / 2.0, k + 0.5);
+    let drop = SHADOW_DROP * s;
+    let reach = (room - drop).max(1.0);
+    let mut out = vec![0u8; (side * side * 4) as usize];
+    for (i, px) in out.chunks_exact_mut(4).enumerate() {
+        let (x, y) = ((i as u32 % side) as f32 + 0.5 - mid, (i as u32 / side) as f32 + 0.5 - mid);
+        let bare = 1.0 - (0.5 - outside(x, y, half, r).0).clamp(0.0, 1.0);
+        let t = (1.0 - outside(x, y - drop, half, r).0.max(0.0) / reach).clamp(0.0, 1.0);
+        px[3] = (bare * t * t * (3.0 - 2.0 * t) * 255.0).round() as u8;
+    }
+    (out, side, k + room)
+}
+
+fn stretched(gfx: &Gfx, (px, side, inset): (Vec<u8>, u32, f32)) -> Result<CompositionNineGridBrush> {
+    if side > 4096 {
+        return Err(E_INVALIDARG.into());
+    }
+    let c = &gfx.compositor;
+    let source = c.CreateSurfaceBrushWithSurface(&gfx.image_surface(&px, side, side)?)?;
+    source.SetStretch(CompositionStretch::Fill)?;
+    let nine = c.CreateNineGridBrush()?;
+    nine.SetSource(&source)?;
+    nine.SetInsets(inset)?;
+    nine.SetIsCenterHollow(true)?;
+    Ok(nine)
+}
+
+/// The light a thick slab gathers along its edge, just over `body`, one of `on`: there whatever
+/// the edge highlight is set to, at rest and on the move. `each` as for `lit_edge`.
+pub fn sheen(gfx: &Gfx, on: &VisualCollection, body: &SpriteVisual, r: f32, s: f32, each: &dyn Fn(&CompositionNineGridBrush)) -> Result<SpriteVisual> {
+    let nine = stretched(gfx, sheen_pixels(r, s))?;
+    each(&nine);
+    let layer = gfx.compositor.CreateSpriteVisual()?;
+    layer.SetBrush(&nine)?;
+    layer.SetRelativeSizeAdjustment(windows::Foundation::Numerics::Vector2 { X: 1.0, Y: 1.0 })?;
+    on.InsertAbove(&layer, body)?;
+    Ok(layer)
+}
+
+/// The soft shadow round `piece`, a loose piece of glass, under everything in it (`on`). A small
+/// piece casts less of one.
+pub fn shadow(gfx: &Gfx, on: &VisualCollection, piece: &ContainerVisual, r: f32, s: f32) -> Result<()> {
+    let c = &gfx.compositor;
+    let room = (SHADOW_ROOM * s).round();
+    let layer = c.CreateSpriteVisual()?;
+    layer.SetBrush(&stretched(gfx, shadow_pixels(r, s))?)?;
+    layer.SetRelativeSizeAdjustment(windows::Foundation::Numerics::Vector2 { X: 1.0, Y: 1.0 })?;
+    layer.SetSize(windows::Foundation::Numerics::Vector2 { X: 2.0 * room, Y: 2.0 * room })?;
+    layer.SetOffset(windows::Foundation::Numerics::Vector3 { X: -room, Y: -room, Z: 0.0 })?;
+    let strength = if crate::settings::popup_dark() { SHADOW } else { SHADOW * 0.7 };
+    let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("{strength} * Clamp(q.Size.Y / {}, 0, 1)", 56.0 * s)))?;
+    ex.SetReferenceParameter(&HSTRING::from("q"), piece)?;
+    layer.StartAnimation(&HSTRING::from("Opacity"), &ex)?;
+    on.InsertAtBottom(&layer)
 }
 
 #[cfg(test)]

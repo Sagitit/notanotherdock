@@ -3585,11 +3585,9 @@ pub struct Rounded {
     radius: f32,
     /// Whose glass it is (see `material`), as of the last `fit`.
     part: crate::material::Part,
-    /// The panel itself.
-    host: ContainerVisual,
     /// Without its own glass for now (see `bare`).
     bare: std::cell::Cell<bool>,
-    /// What `host` sits on, where that isn't the window's root (the search's results): the
+    /// What the panel sits on, where that isn't the window's root (the search's results): the
     /// glass copies what's behind where it is in the window, not on that.
     pub inside: Option<ContainerVisual>,
 }
@@ -3604,45 +3602,16 @@ fn follow_corners(c: &Compositor, nine: &CompositionNineGridBrush, corners: &Com
     Ok(())
 }
 
-/// Liquid glass for a pop-up panel: its part of the screen copy, cut to the panel's rounded
-/// shape and fixed to the screen however the panel slides, grows or is scaled, with what it sits
-/// on (`inside`). The bent rim is the lens's, drawn over it.
-fn copy_of(gfx: &Gfx, panel: &ContainerVisual, inside: Option<&ContainerVisual>, area: &crate::liquid::Area, mask: &CompositionBrush) -> Result<CompositionBrush> {
-    let c = &gfx.compositor;
-    let patch = patch_of(gfx, panel, inside, area, 0.0)?;
-    let picture = c.CreateSurfaceBrushWithSurface(&patch)?;
-    picture.SetStretch(CompositionStretch::Fill)?;
-    let shaped = c.CreateMaskBrush()?;
-    shaped.SetSource(&picture)?;
-    shaped.SetMask(mask)?;
-    shaped.cast()
-}
-
-/// What `area` has behind `panel`, and `out` pixels further all round, wherever the panel goes.
-fn patch_of(gfx: &Gfx, panel: &ContainerVisual, inside: Option<&ContainerVisual>, area: &crate::liquid::Area, out: f32) -> Result<CompositionVisualSurface> {
-    let c = &gfx.compositor;
-    let patch = c.CreateVisualSurface()?;
-    patch.SetSourceVisual(&area.visual)?;
+/// Where pop-up panel `q` is on `area`'s copy of the screen, however it slides, grows or is scaled
+/// with what it sits on (`inside`) and with its whole window's picture.
+fn panel_place(gfx: &Gfx, inside: Option<&ContainerVisual>, area: &crate::liquid::Area) -> Result<crate::slab::Place<'static>> {
     let on = if inside.is_some() { "o.Offset" } else { "Vector2(0, 0)" };
-    // (And with the whole window's picture, which slides a panel in from the side.)
-    let at = format!(
-        "Vector2(r.Offset.X + w.Offset.X + {on}.X + p.Offset.X + p.CenterPoint.X * (1 - p.Scale.X) + {pad} - {out} * p.Scale.X, r.Offset.Y + w.Offset.Y + {on}.Y + p.Offset.Y + p.CenterPoint.Y * (1 - p.Scale.Y) + {pad} - {out} * p.Scale.Y)",
-        pad = area.pad,
-    );
-    let size = format!("Vector2(Max((p.Size.X + {0}) * p.Scale.X, 1), Max((p.Size.Y + {0}) * p.Scale.Y, 1))", 2.0 * out);
-    for (prop, expr) in [("SourceOffset", at.as_str()), ("SourceSize", size.as_str())] {
-        let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
-        ex.SetReferenceParameter(&HSTRING::from("p"), panel)?;
-        if prop == "SourceOffset" {
-            ex.SetReferenceParameter(&HSTRING::from("r"), &gfx.root)?;
-            ex.SetReferenceParameter(&HSTRING::from("w"), &gfx.outer)?;
-        }
-        if let Some(on) = inside {
-            ex.SetReferenceParameter(&HSTRING::from("o"), on)?;
-        }
-        patch.StartAnimation(&HSTRING::from(prop), &ex)?;
+    let at = ["X", "Y"].map(|a| format!("r.Offset.{a} + w.Offset.{a} + {on}.{a} + q.Offset.{a} + q.CenterPoint.{a} * (1 - q.Scale.{a}) + {}", area.pad));
+    let mut with = vec![("r", gfx.root.cast()?), ("w", gfx.outer.cast()?)];
+    if let Some(on) = inside {
+        with.push(("o", on.cast()?));
     }
-    Ok(patch)
+    Ok(crate::slab::Place { at, scale: ["q.Scale.X", "q.Scale.Y"], with })
 }
 
 /// Bends `patch`, the picture behind `piece` less `depth` pixels all round, like the rounded edge
@@ -3711,20 +3680,6 @@ fn bent(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurfac
     crate::effects::split_masked(c, &[color(1.0 + FRINGE)?, color(1.0)?, color(1.0 - FRINGE)?], mask)?.cast()
 }
 
-/// The bend Windows draws itself round a lensed piece of glass: `patch`, a picture of what's
-/// behind `piece` and `out` pixels further all round, drawn into it, so that the band `band` wide
-/// inside its edge shows what's just outside, pulled in. It costs nothing but while it shows, and
-/// goes wherever the piece goes (see `lens::add`).
-pub fn rim(c: &Compositor, piece: &ContainerVisual, patch: &CompositionVisualSurface, band: f32, out: f32, mask: &CompositionBrush) -> Result<SpriteVisual> {
-    let bent = c.CreateMaskBrush()?;
-    bent.SetSource(&stretched(c, piece, patch, -out, 0.0, band)?)?;
-    bent.SetMask(mask)?;
-    let sprite = c.CreateSpriteVisual()?;
-    sprite.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
-    sprite.SetBrush(&bent)?;
-    Ok(sprite)
-}
-
 /// How far the colours part at the rim of liquid glass.
 const FRINGE: f32 = 0.1;
 
@@ -3756,7 +3711,7 @@ impl Rounded {
         if let Some(p) = &corners {
             let _ = p.InsertScalar(&HSTRING::from("Scale"), 1.0);
         }
-        Rounded { ground: None, layers, border: Vec::new(), look: None, corners, radius: 0.0, part: crate::material::Part::Panel, host: panel.clone(), bare: Default::default(), inside: None }
+        Rounded { ground: None, layers, border: Vec::new(), look: None, corners, radius: 0.0, part: crate::material::Part::Panel, bare: Default::default(), inside: None }
     }
 
     /// Without the panel's own glass (its blur, tint and edge): only what's drawn on it shows.
@@ -3765,7 +3720,6 @@ impl Rounded {
             let _ = sprite.SetIsVisible(!bare);
         }
         self.bare.set(bare);
-        crate::lens::show(&self.host, !bare);
         for edge in &self.border {
             let _ = edge.SetIsVisible(!bare);
         }
@@ -3840,22 +3794,16 @@ impl Rounded {
                 }
             }
         };
-        if area.is_none() {
-            crate::lens::forget(panel);
-        }
         let mask_grid = gfx.rounded_brush(r, None)?;
         follow(&mask_grid);
         let mask: CompositionBrush = mask_grid.cast()?;
+        let mut under = None;
         for (sprite, brush) in &self.layers {
             if let (true, Some(a)) = (brush.cast::<CompositionBackdropBrush>().is_ok(), area.as_ref()) {
-                sprite.SetBrush(&copy_of(gfx, panel, self.inside.as_ref(), a, &mask)?)?;
-                let under: Vec<&ContainerVisual> = [&gfx.root, &gfx.outer].into_iter().chain(self.inside.as_ref()).collect();
                 let size = panel.Size()?;
-                let (band, out) = crate::lens::moving_rim(r, size.X.max(4.0 * r), size.Y.max(4.0 * r), scale, material.bend);
-                let edge = patch_of(gfx, panel, self.inside.as_ref(), a, out).and_then(|patch| rim(c, panel, &patch, band, out, &mask));
-                let edge = edge.inspect_err(|e| crate::health::log(&format!("liquid glass: a panel's edge can't bend on the move: {}", e.message()))).ok();
-                crate::lens::add(c, gfx.hwnd, panel, sprite, edge, crate::lens::Kind::Panel, r, scale, &under);
-                crate::lens::show(panel, !self.bare.get());
+                let place = panel_place(gfx, self.inside.as_ref(), a)?;
+                sprite.SetBrush(&crate::slab::body(c, panel, &a.visual.cast()?, &place, (r, (size.X, size.Y), scale), material.bend, &mask)?)?;
+                under = Some(sprite.clone());
             } else if brush.cast::<CompositionBackdropBrush>().is_ok() {
                 // Windows' mask brush won't take the blur: an alpha-mask effect will.
                 let shaped = if liquid { crate::effects::vivid_masked(c, brush, &mask, 1.7)? } else { crate::effects::masked(c, brush, &mask)? };
@@ -3884,6 +3832,12 @@ impl Rounded {
         if liquid {
             // (Sized by this panel's own scale: `thick`.)
             self.border = crate::rim::lit_edge(gfx, &panel.Children()?, r, thick, material.rim / 100.0, &follow)?;
+            if let Some(body) = under {
+                self.border.push(crate::rim::sheen(gfx, &panel.Children()?, &body, r, scale, &follow)?);
+            }
+            for edge in &self.border {
+                edge.SetIsVisible(!self.bare.get())?;
+            }
         } else {
             let border = c.CreateSpriteVisual()?;
             let line = gfx.rounded_brush(r, Some((thick, edge)))?;
@@ -3941,9 +3895,6 @@ pub struct Shards {
     /// whether they're solid.
     look: (usize, u32, u32, u32, bool),
     area: Option<std::rc::Rc<crate::liquid::Area>>,
-    /// Where their panel is in the window, when it isn't the window's own panel (see
-    /// `lens::on_panel`).
-    pub on: Option<(f32, f32)>,
 }
 
 struct MadeShard {
@@ -3965,14 +3916,14 @@ impl Shards {
     pub fn new(c: &Compositor, panel: &ContainerVisual) -> Result<Shards> {
         let root = c.CreateContainerVisual()?;
         panel.Children()?.InsertAtBottom(&root)?;
-        Ok(Shards { root, made: Vec::new(), look: Default::default(), area: None, on: None })
+        Ok(Shards { root, made: Vec::new(), look: Default::default(), area: None })
     }
 
     /// Over everything on `panel` so far: for a piece that's picked up and carried.
     pub fn over(c: &Compositor, panel: &ContainerVisual) -> Result<Shards> {
         let root = c.CreateContainerVisual()?;
         panel.Children()?.InsertAtTop(&root)?;
-        Ok(Shards { root, made: Vec::new(), look: Default::default(), area: None, on: None })
+        Ok(Shards { root, made: Vec::new(), look: Default::default(), area: None })
     }
 
     /// Takes over the settings and the scale. Call when the panel is laid out.
@@ -4019,7 +3970,7 @@ impl Shards {
             }
             if self.made.get(i).is_none_or(|m| !fits(m)) {
                 let on: Result<CompositionObject> = panel.cast();
-                match on.and_then(|p| self.make(gfx, piece, ["p.Offset.X", "p.Offset.Y"], &[("p", &p)], true)) {
+                match on.and_then(|p| self.make(gfx, piece, ["p.Offset.X", "p.Offset.Y"], &[("p", &p)])) {
                     Ok(new) => {
                         let kids = self.root.Children();
                         if let Some(old) = self.made.get(i) {
@@ -4038,11 +3989,6 @@ impl Shards {
             }
             let m = &mut self.made[i];
             let r = piece.rect;
-            // (Also when nothing changed: a piece just made has to be told where it is.)
-            crate::lens::place(&m.holder, [r.left, r.top, r.right - r.left, r.bottom - r.top]);
-            if let Some(on) = self.on {
-                crate::lens::on_panel(&m.holder, on);
-            }
             if m.shown == *piece {
                 continue;
             }
@@ -4067,16 +4013,14 @@ impl Shards {
     pub fn follower(&self, gfx: &Gfx, round: f32, tint: Color, at: [&str; 2], with: &[(&str, &CompositionObject)]) -> Result<ContainerVisual> {
         // (Its size is its owner's to say.)
         let piece = Shard::new(D2D_RECT_F { left: 0.0, top: 0.0, right: 4.0 * round, bottom: 4.0 * round }, round, tint);
-        let made = self.make(gfx, &piece, at, with, false)?;
+        let made = self.make(gfx, &piece, at, with)?;
         made.holder.SetOpacity(1.0)?;
         // (Nothing shows through it with Windows' transparency effects off.)
         made.tint.SetColor(if crate::access::opaque() { solid_tint(tint) } else { tint })?;
         Ok(made.holder)
     }
 
-    /// `lensed`: it stays where it's put, so it gets a lens (one that moves by itself shows the
-    /// flat bend, which follows it).
-    fn make(&self, gfx: &Gfx, piece: &Shard, at: [&str; 2], with: &[(&str, &CompositionObject)], lensed: bool) -> Result<MadeShard> {
+    fn make(&self, gfx: &Gfx, piece: &Shard, at: [&str; 2], with: &[(&str, &CompositionObject)]) -> Result<MadeShard> {
         let c = &gfx.compositor;
         let s = f32::from_bits(self.look.3);
         let r = piece.round;
@@ -4089,36 +4033,16 @@ impl Shards {
         body.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
         match &self.area {
             Some(area) => {
-                let band = (r * 0.8).max(5.0 * s).min(w.min(h) * 0.34).max(1.0);
-                // (With a lens over it, the copy is flat: the rim is the lens's.)
-                let depth = if lensed { 0.0 } else { bend_depth(band, f32::from_bits(self.look.1) * s) };
-                let patch = c.CreateVisualSurface()?;
-                patch.SetSourceVisual(&area.visual)?;
-                for (prop, expr) in [
-                    ("SourceOffset", format!("Vector2(rt.Offset.X + wn.Offset.X + {} + q.Offset.X + {pad} + {depth}, rt.Offset.Y + wn.Offset.Y + {} + q.Offset.Y + {pad} + {depth})", at[0], at[1], pad = area.pad)),
-                    ("SourceSize", format!("Vector2(Max(q.Size.X - {0}, 1), Max(q.Size.Y - {0}, 1))", 2.0 * depth)),
-                ] {
-                    let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
-                    if prop == "SourceOffset" {
-                        for (name, object) in with {
-                            ex.SetReferenceParameter(&HSTRING::from(*name), *object)?;
-                        }
-                        ex.SetReferenceParameter(&HSTRING::from("rt"), &gfx.root)?;
-                        ex.SetReferenceParameter(&HSTRING::from("wn"), &gfx.outer)?;
-                    }
-                    ex.SetReferenceParameter(&HSTRING::from("q"), &holder)?;
-                    patch.StartAnimation(&HSTRING::from(prop), &ex)?;
+                let mut on = vec![("rt", gfx.root.cast()?), ("wn", gfx.outer.cast()?)];
+                for (name, object) in with {
+                    on.push((*name, (*object).clone()));
                 }
-                if lensed {
-                    let picture = c.CreateSurfaceBrushWithSurface(&patch)?;
-                    picture.SetStretch(CompositionStretch::Fill)?;
-                    let shaped = c.CreateMaskBrush()?;
-                    shaped.SetSource(&picture)?;
-                    shaped.SetMask(&mask)?;
-                    body.SetBrush(&shaped)?;
-                } else {
-                    body.SetBrush(&bend(c, &holder, &patch, band, depth, &mask)?)?;
-                }
+                let place = crate::slab::Place {
+                    at: [("X", at[0]), ("Y", at[1])].map(|(a, at)| format!("rt.Offset.{a} + wn.Offset.{a} + {at} + q.Offset.{a} + {}", area.pad)),
+                    scale: ["1", "1"],
+                    with: on,
+                };
+                body.SetBrush(&crate::slab::body(c, &holder, &area.visual.cast()?, &place, (r, (w, h), s), f32::from_bits(self.look.1), &mask)?)?;
             }
             None => body.SetBrush(&crate::effects::vivid_masked(c, &c.CreateHostBackdropBrush()?.cast()?, &mask, 1.7)?)?,
         }
@@ -4132,31 +4056,9 @@ impl Shards {
         let kids = holder.Children()?;
         kids.InsertAtTop(&body)?;
         kids.InsertAtTop(&film)?;
-        if let Some(area) = self.area.as_ref().filter(|_| lensed) {
-            // The bend for while it's on the move: what's behind it and a little further out.
-            let (band, out) = crate::lens::moving_rim(r, w.max(4.0 * r), h.max(4.0 * r), s, f32::from_bits(self.look.1));
-            let edge = (|| -> Result<SpriteVisual> {
-                let patch = c.CreateVisualSurface()?;
-                patch.SetSourceVisual(&area.visual)?;
-                for (prop, expr) in [
-                    ("SourceOffset", format!("Vector2(rt.Offset.X + wn.Offset.X + {} + q.Offset.X + {pad} - {out}, rt.Offset.Y + wn.Offset.Y + {} + q.Offset.Y + {pad} - {out})", at[0], at[1], pad = area.pad)),
-                    ("SourceSize", format!("Vector2(q.Size.X + {0}, q.Size.Y + {0})", 2.0 * out)),
-                ] {
-                    let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
-                    if prop == "SourceOffset" {
-                        for (name, object) in with {
-                            ex.SetReferenceParameter(&HSTRING::from(*name), *object)?;
-                        }
-                        ex.SetReferenceParameter(&HSTRING::from("rt"), &gfx.root)?;
-                        ex.SetReferenceParameter(&HSTRING::from("wn"), &gfx.outer)?;
-                    }
-                    ex.SetReferenceParameter(&HSTRING::from("q"), &holder)?;
-                    patch.StartAnimation(&HSTRING::from(prop), &ex)?;
-                }
-                rim(c, &holder, &patch, band, out, &mask)
-            })();
-            let edge = edge.inspect_err(|e| crate::health::log(&format!("liquid glass: a card's edge can't bend on the move: {}", e.message()))).ok();
-            crate::lens::add(c, gfx.hwnd, &holder, &body, edge, crate::lens::Kind::Card, r, s, &[&gfx.root, &gfx.outer]);
+        if self.area.is_some() {
+            crate::rim::shadow(gfx, &kids, &holder, r, s)?;
+            crate::rim::sheen(gfx, &kids, &body, r, s, &|_| {})?;
         }
         // Its lit edge (see `rim`).
         let rim = f32::from_bits(self.look.2) / 100.0;
