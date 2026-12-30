@@ -599,18 +599,30 @@ fn read_back(device: &ID3D11Device, texture: &ID3D11Texture2D, (w, h): (u32, u32
 /// The piece `host` rests at `rect` (x, y, width, height, px): in the dock window, or on its
 /// panel.
 pub fn place(host: &ContainerVisual, rect: [f32; 4]) {
+    // One of the dock's own pieces is drawn again where it now is while it's still moving (its
+    // picture would otherwise be of where it rested): asked for at once, not after it stops.
+    let mut live = false;
     let moved = PIECES.with(|p| {
         p.borrow().iter().find(|p| p.host == *host).is_some_and(|p| {
             let moved = p.at.get() != Some(rect);
             if moved {
                 p.at.set(Some(rect));
                 p.changed.set(Instant::now());
+                live = p.kind == Kind::Dock && p.drawn.get().is_some();
             }
             moved
         })
     });
     if moved {
         crate::liquid::nudge_later(SETTLE);
+    }
+    if live {
+        thread_local!(static ASKED: Cell<Option<Instant>> = const { Cell::new(None) });
+        // (Once for all the pieces that move together.)
+        if ASKED.get().is_none_or(|at| at.elapsed() >= Duration::from_millis(2)) {
+            ASKED.set(Some(Instant::now()));
+            crate::liquid::nudge();
+        }
     }
 }
 
@@ -773,13 +785,11 @@ pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool 
                 continue;
             }
         }
-        // On the move: drawn again once it rests (its picture is out of sight until then).
-        if painted.is_some_and(|(was, l)| l == look && was != under) && piece.changed.get().elapsed() < SETTLE {
-            // (A short way, as icons grow: the picture it has goes along.)
-            if piece.drawn.get().is_some() && painted.is_some_and(|(was, _)| still_shows(piece.kind, piece.s, was, under)) {
-                waiting = true;
-                continue;
-            }
+        // On the move: drawn again once it rests (its picture is out of sight until then). Not
+        // one of the dock's own moving a short way, as icons grow: that's drawn as it goes, so
+        // what shows in its edge is what's behind it now.
+        let along = piece.kind == Kind::Dock && piece.drawn.get().is_some() && painted.is_some_and(|(was, _)| still_shows(piece.kind, piece.s, was, under));
+        if !along && painted.is_some_and(|(was, l)| l == look && was != under) && piece.changed.get().elapsed() < SETTLE {
             // (The window it's on may be what moves, which the compositor can't see. Its picture
             // counts for nowhere now, so that it's drawn again even back where it was.)
             piece.unplaced();

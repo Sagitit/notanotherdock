@@ -2750,26 +2750,29 @@ impl Dock {
         self.place_lenses();
     }
 
-    /// Tells Liquid glass's lenses where each piece of the dock's glass rests.
+    /// Tells Liquid glass's lenses where each piece of the dock's glass is: where it rests, or
+    /// under the mouse where magnification has it, so its edge shows what's behind it there.
     fn place_lenses(&self) {
         if self.visuals.liquid.is_none() || self.cfg.layout.dock_edge.side() {
             return;
         }
         let m = self.metrics();
         let off = self.rest_offset();
+        let grown = self.pointer.hovering.then_some(&self.layout);
         let put = |host: &ContainerVisual, left: f32, width: f32| {
             if left.is_finite() && width.is_finite() {
                 crate::lens::place(host, [left + off.X, m.win_h - m.plate_h + off.Y, width, m.plate_h]);
             }
         };
         if let Some(plate) = &self.visuals.plate {
-            put(plate, self.visuals.pl, self.visuals.pr - self.visuals.pl);
+            let (l, r) = grown.map_or((self.visuals.pl, self.visuals.pr), |g| g.plate_edges(self.cfg.layout.pill_spacing == 0.0));
+            put(plate, l, r - l);
         }
         if let Some(st) = &self.status {
-            put(&st.island, st.tl, st.tw);
+            put(&st.island, grown.map_or(st.tl, |g| g.status_left), st.tw);
         }
-        for w in &self.strip.slots {
-            put(&w.island, w.rest_l, w.gw);
+        for (i, w) in self.strip.slots.iter().enumerate() {
+            put(&w.island, grown.and_then(|g| g.widget_left.get(i).copied()).unwrap_or(w.rest_l), w.gw);
         }
     }
 
