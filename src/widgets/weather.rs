@@ -402,6 +402,10 @@ impl Widget for WeatherWidget {
         self.lively
     }
 
+    fn drifts(&self) -> bool {
+        true
+    }
+
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
         self.engine = Some(ctx.gfx.engine());
         let s = ctx.s;

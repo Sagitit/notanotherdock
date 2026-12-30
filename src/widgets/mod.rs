@@ -218,6 +218,10 @@ pub trait Widget {
     fn lively(&self) -> bool {
         false
     }
+    /// What's lively only drifts (a sky behind words), so half as many pictures a second do.
+    fn drifts(&self) -> bool {
+        false
+    }
     /// Part of what's lively is quick (bubbles): it's drawn in step with the screen.
     fn quick(&self) -> bool {
         false

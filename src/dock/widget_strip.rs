@@ -481,7 +481,7 @@ impl Dock {
             self.strip.flow_frames.start(self.hwnd, WM_APP_WIDGET_FRAME);
         } else if slot.widget.lively() && !self.strip.lively_on {
             self.strip.lively_on = true;
-            unsafe { SetTimer(self.hwnd, TIMER_LIVELY, LIVELY_MS, None) };
+            unsafe { SetTimer(self.hwnd, TIMER_LIVELY, self.lively_ms(), None) };
         }
         grew
     }
@@ -504,7 +504,7 @@ impl Dock {
             self.strip.flow_frames.start(self.hwnd, WM_APP_WIDGET_FRAME);
         } else {
             // (Every firing ends a timer, so it's set again each time.)
-            self.look_again(LIVELY_MS);
+            self.look_again(self.lively_ms());
             let mut grew = false;
             for i in 0..self.strip.slots.len() {
                 let w = &self.strip.slots[i].widget;
@@ -517,6 +517,12 @@ impl Dock {
                 self.relayout_islands();
             }
         }
+    }
+
+    /// How long until the next picture of what gently moves.
+    fn lively_ms(&self) -> u32 {
+        let slow = self.strip.slots.iter().all(|s| !s.widget.lively() || s.widget.drifts());
+        if slow { 2 * LIVELY_MS } else { LIVELY_MS }
     }
 
     fn look_again(&mut self, ms: u32) {
@@ -548,7 +554,7 @@ impl Dock {
         if !quick && !self.strip.slots.iter().any(|w| w.widget.moving()) {
             self.strip.flow_frames.stop();
             if !self.strip.lively_on && self.strip.slots.iter().any(|w| w.widget.lively()) {
-                self.look_again(if self.away() { AWAY_MS } else { LIVELY_MS });
+                self.look_again(if self.away() { AWAY_MS } else { self.lively_ms() });
             }
         }
     }

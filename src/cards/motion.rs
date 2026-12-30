@@ -109,11 +109,17 @@ fn scene(pen: &Pen, sky: Sign, day: bool, r: D2D_RECT_F, t: f32, light: bool) ->
         }
         Sign::Fog => {
             let c = if light { (0.40, 0.50, 0.66) } else { (1.0, 1.0, 1.0) };
-            let b: ID2D1Brush = pen.brush(c, 0.14)?.cast()?;
+            // Soft banks: each a few faint layers, one inside another, so none has a hard edge.
+            let b: ID2D1Brush = pen.brush(c, 0.04)?.cast()?;
             for i in 0..3 {
-                let y = r.top + h * (0.2 + 0.28 * i as f32);
+                let y = r.top + h * (0.26 + 0.28 * i as f32);
                 let drift = (t * 0.35 + i as f32 * 2.1).sin() * 16.0;
-                pen.fill(rect(r.left - 8.0 + drift + 14.0 * hash(i, 1), y, r.right + 8.0 + drift - 30.0 * hash(i, 2), y + (h * 0.11).clamp(4.0, 12.0)), (h * 0.055).clamp(2.0, 6.0), &b);
+                let (from, to) = (r.left + w * 0.3 * hash(i, 1) + drift, r.right - w * 0.3 * hash(i, 2) + drift);
+                for k in [1.0, 0.75, 0.5, 0.28] {
+                    let tall = h * 0.26 * k;
+                    let inset = w * 0.16 * (1.0 - k);
+                    pen.fill(rect(from + inset, y - tall / 2.0, to - inset, y + tall / 2.0), tall / 2.0, &b);
+                }
             }
         }
         Sign::Drizzle => falling(count(area, 380.0, 60), 26.0, 4.0, 0.34)?,
