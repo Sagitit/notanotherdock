@@ -1,0 +1,48 @@
+name: probe jxl
+on:
+  push:
+    branches: [claude/project-thread-zbmxk1]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+        build: [released, new]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          if ('${{ matrix.build }}' -eq 'released') {
+            git worktree add ../app 72c49c3
+          } else {
+            git worktree add ../app HEAD
+          }
+          Get-Content .probe/probe.rs | Add-Content ../app/src/wallpapers.rs
+          $out = @()
+          if ('${{ matrix.build }}' -eq 'new') {
+            Get-Content .probe/helper.rs | Add-Content ../app/src/jxl.rs
+          }
+          Set-Location ../app
+          if ('${{ matrix.build }}' -eq 'new') {
+            cargo build --locked --release
+            $env:PROBE_EXE = (Resolve-Path target/release/not-another-dock.exe).Path
+          }
+          $log = cargo test --locked probe -- --nocapture --test-threads=1 2>&1 | Out-String
+          Write-Host $log
+          $lines = ($log -split "`n" | Where-Object { $_ -match 'PROBE|test result|panicked|^error' } | ForEach-Object { $_.Trim() }) -join '%0A'
+          Write-Host "::notice title=${{ matrix.os }} ${{ matrix.build }}::$lines"
+          if ('${{ matrix.build }}' -eq 'new') {
+            $all = cargo test --locked 2>&1 | Out-String
+            Write-Host $all
+            $sum = ($all -split "`n" | Where-Object { $_ -match 'test result|FAILED|panicked|jxl::' } | ForEach-Object { $_.Trim() }) -join '%0A'
+            Write-Host "::notice title=all tests ${{ matrix.os }}::$sum"
+          }
