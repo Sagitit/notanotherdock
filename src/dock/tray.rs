@@ -691,6 +691,14 @@ impl Dock {
         }
     }
 
+    /// Starts the copy of the screen over: nothing of the old one is kept.
+    pub fn renew_capture(&mut self) {
+        if let Some(l) = self.visuals.liquid.as_mut() {
+            l.set_paused(true);
+        }
+        self.sync_liquid();
+    }
+
     pub fn sync_liquid(&mut self) {
         let paused = (self.visibility.stowed || self.visibility.hidden) && !crate::liquid::popups_showing() && !crate::topbar::glass_showing(self.monitor);
         if let Some(l) = self.visuals.liquid.as_mut() {

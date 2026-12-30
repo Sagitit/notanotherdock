@@ -1084,6 +1084,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             // Back from sleep: the displays may not be what they were, and the bar along the
             // top may have to be made again.
             if msg == WM_POWERBROADCAST && (wp.0 as u32 == PBT_APMRESUMEAUTOMATIC || wp.0 as u32 == PBT_APMRESUMESUSPEND) {
+                lens::woke();
                 sync_soon();
             }
             DefWindowProcW(hwnd, msg, wp, lp)
@@ -1235,7 +1236,14 @@ fn check_health() {
     // Liquid glass whose screen copy couldn't start again (Windows refused it for a moment):
     // try again.
     for_each_dock(|d| d.check_capture());
-    // (Glass drawn while Windows was still starting up is drawn again.)
+    // Glass drawn while the screen was still coming up after starting or waking can be black:
+    // a fresh copy of the screen then (a few times at most), and everything drawn again.
+    static RENEWED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if !lens::take_black() {
+        RENEWED.store(0, Ordering::Relaxed);
+    } else if RENEWED.fetch_add(1, Ordering::Relaxed) < 3 {
+        for_each_dock(|d| d.renew_capture());
+    }
     lens::settle_in();
     keep_a_dock();
     if let Some(reason) = health::take_wanted() {

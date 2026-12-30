@@ -289,7 +289,9 @@ pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisu
     })();
     match made {
         Ok(piece) => {
-            FIRST.get_or_init(Instant::now);
+            if let Ok(mut at) = SETTLING.lock() {
+                at.get_or_insert_with(Instant::now);
+            }
             PIECES.with(|p| p.borrow_mut().push(Rc::new(piece)));
             crate::liquid::nudge();
         }
@@ -472,32 +474,53 @@ pub fn stale() {
     PIECES.with(|p| p.borrow().iter().for_each(|p| p.painted.set(None)));
 }
 
-/// When the first lens was made. At sign-in the screen is still coming together (the wallpaper,
-/// the graphics card), and a picture drawn then can show what isn't there: seen as a thick black
-/// band inside every piece's edge.
-static FIRST: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+/// Since when the screen may still be coming together: from the first lens (at sign-in, say)
+/// and from every wake. A picture drawn then can be of a black screen, seen as a thick black
+/// band inside every piece's edge until something behind it changes.
+static SETTLING: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 const SETTLING_IN: Duration = Duration::from_secs(120);
+/// An edge came out black since [`take_black`] was last asked.
+static BLACK: AtomicBool = AtomicBool::new(false);
 
-/// Called every few seconds: for the first two minutes, every picture is drawn afresh.
+fn settling() -> Option<Duration> {
+    SETTLING.lock().ok()?.map(|at| at.elapsed()).filter(|t| *t < SETTLING_IN)
+}
+
+/// The PC is back from sleep.
+pub fn woke() {
+    if let Ok(mut at) = SETTLING.lock() {
+        *at = Some(Instant::now());
+    }
+}
+
+/// Called every few seconds: while settling in, every picture is drawn afresh.
 pub fn settle_in() {
-    if FIRST.get().is_some_and(|at| at.elapsed() < SETTLING_IN) {
+    if settling().is_some() {
         // (Due, not stale: a stale picture would fade in anew, which shows.)
         PIECES.with(|p| p.borrow().iter().for_each(|p| p.due.set(true)));
         crate::liquid::nudge();
     }
 }
 
-/// Says in the log, once, if an edge came out black while the dock was settling in: the screen
-/// it was drawn from was black there.
+/// Whether an edge has been drawn black: the screen copy it came from may be an old black one.
+pub fn take_black() -> bool {
+    BLACK.swap(false, Ordering::Relaxed)
+}
+
+/// While settling in, notes an edge that came out black (and says so in the log).
 fn note_black(device: &ID3D11Device, texture: &ID3D11Texture2D, size: (u32, u32)) {
-    static SAID: AtomicBool = AtomicBool::new(false);
-    if SAID.load(Ordering::Relaxed) || FIRST.get().is_none_or(|at| at.elapsed() >= SETTLING_IN) {
+    thread_local! {
+        static LOOKED: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+    let Some(age) = settling() else { return };
+    // (Waiting for the graphics card: no oftener than this.)
+    if BLACK.load(Ordering::Relaxed) || LOOKED.get().is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
         return;
     }
-    let Ok(pixels) = read_back(device, texture, size) else { return };
-    if black_edge(&pixels) {
-        SAID.store(true, Ordering::Relaxed);
-        crate::health::log(&format!("liquid glass: an edge was drawn black {} s after the dock started", FIRST.get().map_or(0, |at| at.elapsed().as_secs())));
+    LOOKED.set(Some(Instant::now()));
+    if read_back(device, texture, size).is_ok_and(|pixels| black_edge(&pixels)) {
+        BLACK.store(true, Ordering::Relaxed);
+        crate::health::log(&format!("liquid glass: an edge was drawn black, {} s after starting or waking", age.as_secs()));
     }
 }
 
