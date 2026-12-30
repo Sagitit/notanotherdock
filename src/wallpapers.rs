@@ -1111,6 +1111,14 @@ fn small((id, w, h): &(String, u32, u32), url: &str) -> Result<Picture, String> 
 // ---------------------------------------------------------------- putting one up
 
 fn open_picture(bytes: &[u8]) -> windows::core::Result<BitmapDecoder> {
+    // (Windows opens JPEG XL only with an add-on: the dock decodes it itself.)
+    let bmp;
+    let bytes = if crate::jxl::is(bytes) {
+        bmp = crate::jxl::to_bmp(bytes).map_err(|e| Error::new(E_FAIL, e))?;
+        &bmp[..]
+    } else {
+        bytes
+    };
     let stream = InMemoryRandomAccessStream::new()?;
     let writer = DataWriter::CreateDataWriter(&stream)?;
     writer.WriteBytes(bytes)?;
