@@ -173,6 +173,29 @@ fn shadow_pixels(r: f32, s: f32) -> (Vec<u8>, u32, f32) {
     (out, side, k + room)
 }
 
+/// How much of the glass shows at the edge of a piece that is only a rim (see `fading`).
+pub const FADING: f32 = 0.6;
+
+/// The cut of glass that shows only at its edge, fading inwards over the bend: what the piece
+/// lies on shows through its middle. Its picture's side and the inset.
+fn fading_pixels(r: f32, s: f32) -> (Vec<u8>, u32, f32) {
+    let band = crate::slab::band(r, r, s);
+    let k = r.max(band).ceil().max(1.0) + 1.0;
+    let side = 2 * k as u32 + 1;
+    let half = side as f32 / 2.0;
+    let mut out = vec![0u8; (side * side * 4) as usize];
+    for (i, px) in out.chunks_exact_mut(4).enumerate() {
+        let d = outside((i as u32 % side) as f32 + 0.5 - half, (i as u32 / side) as f32 + 0.5 - half, half, r).0;
+        let rim = (1.0 - (-d).max(0.0) / band).max(0.0);
+        px.fill(((0.5 - d).clamp(0.0, 1.0) * FADING * rim * rim * 255.0).round() as u8);
+    }
+    (out, side, k)
+}
+
+pub fn fading(gfx: &Gfx, r: f32, s: f32) -> Result<CompositionNineGridBrush> {
+    stretched(gfx, fading_pixels(r, s))
+}
+
 fn stretched(gfx: &Gfx, (px, side, inset): (Vec<u8>, u32, f32)) -> Result<CompositionNineGridBrush> {
     if side > 4096 {
         return Err(E_INVALIDARG.into());

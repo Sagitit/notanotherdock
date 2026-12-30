@@ -57,9 +57,25 @@ pub struct Area {
     wanted: std::cell::Cell<bool>,
     /// Nothing of the screen is on it: not drawn yet, or wiped.
     blank: std::cell::Cell<bool>,
+    /// Light glass or dark, where that isn't the theme's (the top bar's follows what's under it).
+    light: std::cell::Cell<Option<bool>>,
 }
 
 impl Area {
+    /// Light glass (under dark words) or dark, whatever the theme is.
+    pub fn set_light(&self, light: bool) {
+        if self.light.replace(Some(light)) != Some(light) {
+            self.wanted.set(true);
+            nudge();
+        }
+    }
+
+    /// Whether display `m` is the one its window is on.
+    fn is_on(&self, m: RECT) -> bool {
+        let mut wr = RECT::default();
+        unsafe { GetWindowRect(self.hwnd, &mut wr) }.is_ok_and(|()| overlap(&wr, &m))
+    }
+
     /// Takes the picture off it: what was on the screen then must not show again.
     fn wipe(&self) {
         if !self.blank.get() && let Ok(s) = self.surface.try_borrow() {
@@ -186,7 +202,7 @@ pub fn area(c: &Compositor, hwnd: HWND) -> Option<std::rc::Rc<Area>> {
         }
     }
     let pad = crate::slab::room(unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0);
-    let a = std::rc::Rc::new(Area { pad, hwnd, part: Part::of(hwnd), surface: std::cell::RefCell::new((surface, device)), visual, size: std::cell::Cell::new((1, 1)), wanted: std::cell::Cell::new(true), blank: std::cell::Cell::new(true) });
+    let a = std::rc::Rc::new(Area { pad, hwnd, part: Part::of(hwnd), surface: std::cell::RefCell::new((surface, device)), visual, size: std::cell::Cell::new((1, 1)), wanted: std::cell::Cell::new(true), blank: std::cell::Cell::new(true), light: Default::default() });
     AREAS.with(|m| {
         let mut m = m.borrow_mut();
         m.retain(|k, _| unsafe { IsWindow(HWND(*k as *mut _)) }.as_bool());
@@ -196,14 +212,14 @@ pub fn area(c: &Compositor, hwnd: HWND) -> Option<std::rc::Rc<Area>> {
     Some(a)
 }
 
+/// Window `hwnd` has no liquid glass any more: nothing is copied for it.
+pub fn leave(hwnd: HWND) {
+    AREAS.with(|a| a.borrow_mut().remove(&(hwnd.0 as isize)));
+}
+
 /// The graphics card the glass is drawn with, once a dock captures.
 pub fn d3d() -> Option<ID3D11Device> {
     D3D_DEVICE.with(|d| d.borrow().clone())
-}
-
-/// The drawing device pop-ups' copies and the lenses are drawn with, once a dock captures.
-pub fn graphics() -> Option<CompositionGraphicsDevice> {
-    DEVICE.with(|d| d.borrow().clone())
 }
 
 /// Has each display's feed look again soon (a piece of glass is new or has moved).
@@ -213,16 +229,6 @@ pub fn nudge() {
             unsafe {
                 let _ = PostMessageW(HWND(h as *mut _), WM_APP_LIQUID, WPARAM(0), LPARAM(0));
             }
-        }
-    });
-}
-
-/// The same once nothing more has asked for `after`: for glass on the move, asked for at every
-/// step.
-pub fn nudge_later(after: std::time::Duration) {
-    FEEDS.with(|f| {
-        for h in f.borrow().iter().filter_map(|f| f.try_borrow().ok().map(|f| f.hwnd)) {
-            unsafe { SetTimer(HWND(h as *mut _), TIMER_LENS, after.as_millis() as u32 + 10, Some(probe_again)) };
         }
     });
 }
@@ -477,7 +483,6 @@ impl Wall {
         unsafe { device.CreateTexture2D(&desc, Some(&data), Some(&mut t)) }.ok()?;
         let t = t?;
         *self.texture.borrow_mut() = Some((device.clone(), t.clone()));
-        crate::lens::stale();
         Some(t)
     }
 
@@ -742,13 +747,6 @@ impl Feed {
                 part(a.hwnd.0 as isize, wr)
             }));
         });
-        for hwnd in crate::lens::windows_of_their_own() {
-            let window = HWND(hwnd as *mut _);
-            let mut wr = RECT::default();
-            if unsafe { IsWindowVisible(window).as_bool() && GetWindowRect(window, &mut wr).is_ok() } {
-                all.extend(part(hwnd, wr));
-            }
-        }
         all
     }
 
@@ -938,13 +936,7 @@ pub fn on_message(hwnd: HWND) {
     if !changed.is_empty() || AREAS.with(|a| a.borrow().values().any(|a| a.wanted.get())) {
         let _ = draw_areas(&f, &changed);
     }
-    let mut again = judge(&f, &feed);
-    // The lenses: of the glass something changed behind, and of pieces that rest somewhere new.
-    if let Some(device) = D3D_DEVICE.with(|d| d.borrow().clone())
-        && let Some(screen) = screen_texture(&f, &device)
-    {
-        again |= crate::lens::paint(&device, &crate::lens::Screen { texture: &screen, monitor: f.monitor }, &changed);
-    }
+    let again = judge(&f, &feed);
     if again {
         unsafe { SetTimer(HWND(dock as *mut _), TIMER_LENS, 60, Some(probe_again)) };
     }
@@ -1214,8 +1206,9 @@ impl Liquid {
             crate::health::log(&format!("liquid glass: an old copy couldn't be cleared: {}", e.message()));
         }
         self.drawn.set(None);
-        AREAS.with(|a| a.borrow().values().for_each(|a| a.wipe()));
-        crate::lens::discard(self.feed.try_borrow().ok().map(|f| f.monitor));
+        // (A top bar on another display goes on with that display's copy.)
+        let monitor = self.feed.try_borrow().ok().map(|f| f.monitor);
+        AREAS.with(|a| a.borrow().values().filter(|a| a.part != Part::TopBar || monitor.is_none_or(|m| a.is_on(m))).for_each(|a| a.wipe()));
     }
 
     /// A new frame pool and capture session in place of the paused ones. The old pool is kept
@@ -1357,7 +1350,7 @@ impl Liquid {
             spare.Resize(SizeInt32 { Width: size.0, Height: size.1 })?;
         }
         let at = POINT { x: wr.left - f.origin.x, y: wr.top - f.origin.y };
-        paint(f, (Part::Dock, false), None, spare, None, at, size, crate::gfx::is_mirrored(self.hwnd).then_some(size.0))?;
+        paint(f, (Part::Dock, None), None, spare, None, at, size, crate::gfx::is_mirrored(self.hwnd).then_some(size.0))?;
         let brush = old.Brush()?;
         old.SetBrush(&self.visual.Brush()?)?;
         self.visual.SetBrush(&brush)?;
@@ -1386,7 +1379,7 @@ impl Liquid {
         let whole = holds(&shown, &wr);
         // The part of the display behind it.
         let at = POINT { x: shown.left - f.origin.x, y: shown.top - f.origin.y };
-        paint(f, (Part::Dock, false), None, &self.surface, (!whole).then_some(&part), at, (part.right - part.left, part.bottom - part.top), crate::gfx::is_mirrored(self.hwnd).then_some(size.0))?;
+        paint(f, (Part::Dock, None), None, &self.surface, (!whole).then_some(&part), at, (part.right - part.left, part.bottom - part.top), crate::gfx::is_mirrored(self.hwnd).then_some(size.0))?;
         self.drawn.set(Some(shown));
         Ok(())
     }
@@ -1442,17 +1435,17 @@ fn draw_areas(f: &Feed, changed: &[isize]) -> Result<()> {
                 let part = (part.right - part.left < wr.right - wr.left || part.bottom - part.top < wr.bottom - wr.top).then_some(part);
                 let flip = crate::gfx::is_mirrored(a.hwnd).then_some(wr.right - wr.left);
                 if m == f.monitor {
-                    paint(f, (a.part, true), None, &a.surface.borrow().0, part.as_ref(), at, size, flip)?;
+                    paint(f, (a.part, Some(a.light.get())), None, &a.surface.borrow().0, part.as_ref(), at, size, flip)?;
                     a.blank.set(false);
                 } else if let Some(other) = others.iter().filter_map(|o| o.try_borrow().ok()).find(|o| o.monitor == m && o.ready()) {
-                    paint(&other, (a.part, true), None, &a.surface.borrow().0, part.as_ref(), at, size, flip)?;
+                    paint(&other, (a.part, Some(a.light.get())), None, &a.surface.borrow().0, part.as_ref(), at, size, flip)?;
                     a.blank.set(false);
                 } else {
                     // No copy of that display: its wallpaper.
                     let wall = OTHER_WALLS.with(|w| w.borrow_mut().entry((m.left, m.top, m.right, m.bottom)).or_insert_with(|| std::rc::Rc::new(Wall::new(m, f.hwnd))).clone());
                     if wall.read.get().is_some() {
                         // (If it couldn't be read, this display's copy stands in.)
-                        let _ = paint(f, (a.part, true), Some(&wall), &a.surface.borrow().0, part.as_ref(), at, size, flip);
+                        let _ = paint(f, (a.part, Some(a.light.get())), Some(&wall), &a.surface.borrow().0, part.as_ref(), at, size, flip);
                         a.blank.set(false);
                     } else {
                         // Drawn again once it's read.
@@ -1485,7 +1478,7 @@ fn displays_under(wr: RECT) -> Vec<RECT> {
 /// Draws the part of the display at `at` (display pixels), `size` big, blurred and made more
 /// vivid, onto `surface`: over `part` of it (the rest stays as it was), or all of it.
 #[allow(clippy::too_many_arguments)]
-fn paint(f: &Feed, of: (Part, bool), instead: Option<&Wall>, surface: &CompositionDrawingSurface, part: Option<&RECT>, at: POINT, size: (i32, i32), flip: Option<i32>) -> Result<()> {
+fn paint(f: &Feed, of: (Part, Option<Option<bool>>), instead: Option<&Wall>, surface: &CompositionDrawingSurface, part: Option<&RECT>, at: POINT, size: (i32, i32), flip: Option<i32>) -> Result<()> {
     // A mirrored window shows its glass mirrored: the picture is drawn mirrored to come out right
     // (`flip`: the width of the whole surface then).
     let other_side = flip.zip(part).map(|(w, p)| RECT { left: w - p.right, top: p.top, right: w - p.left, bottom: p.bottom });
@@ -1517,10 +1510,10 @@ fn paint(f: &Feed, of: (Part, bool), instead: Option<&Wall>, surface: &Compositi
                 *kept = Some(Effects::new(&ctx)?);
             }
             let Some(e) = kept.as_ref() else { return Err(Error::from(E_FAIL)) };
-            // (`of`: whose glass, and whether it's a pop-up's: those go light or dark by the
-            // theme, the dock's by what's behind it.)
+            // (`of`: whose glass, and for a pop-up's whether it's light by itself: they go light or
+            // dark by the theme, the dock's by what's behind it.)
             let look = f.looks[of.0 as usize];
-            e.set(&look, if of.1 { look.panels_light } else { look.light }, f.s)?;
+            e.set(&look, of.1.map_or(look.light, |own| own.unwrap_or(look.panels_light)), f.s)?;
             let output = e.edges.GetOutput()?;
             e.blur.SetInput(0, &screen, true);
             let (x, y) = (at.x as f32, at.y as f32);
@@ -1619,7 +1612,7 @@ fn start_session(pool: &Direct3D11CaptureFramePool, item: &GraphicsCaptureItem) 
 
 /// A pop-up showing liquid glass is open or about to open (it needs the capture running).
 pub fn popups_showing() -> bool {
-    AREAS.with(|a| a.borrow().values().any(|a| a.wanted.get() || unsafe { IsWindowVisible(a.hwnd) }.as_bool()))
+    AREAS.with(|a| a.borrow().values().filter(|a| a.part != Part::TopBar).any(|a| a.wanted.get() || unsafe { IsWindowVisible(a.hwnd) }.as_bool()))
 }
 
 fn factory_interop() -> Result<IGraphicsCaptureItemInterop> {

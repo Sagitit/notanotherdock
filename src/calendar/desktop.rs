@@ -775,7 +775,7 @@ impl Pull {
         Ok(Pull { frames, glide: None, last: None, bitmap, ctx, pictures, glass, dark, tint: strength, style, pixels: Vec::new() })
     }
 
-    fn draw(&mut self, canvas: &Canvas, c: &Card, r: RECT) -> Result<()> {
+    fn draw(&mut self, canvas: &Canvas, walls: &mut Vec<Wall>, c: &Card, r: RECT) -> Result<()> {
         if self.last == Some(r) {
             return Ok(());
         }
@@ -788,6 +788,8 @@ impl Pull {
         let pen = &Pen { ctx, dwrite: &canvas.dwrite, s, dark: self.dark, accent: crate::settings::soft_accent(self.dark) };
         let dims = (w as f32 / s, h as f32 / s);
         let glass = self.glass.as_ref().map(|(b, mon)| (b, *mon, at));
+        // Bent at its edges while it's pulled too, as it is at rest.
+        let bent = (style.look.is_none() && style.glass).then(|| wall(walls, POINT { x: c.at.0, y: c.at.1 }).glass(r, ROUND * s, s)).flatten();
         unsafe {
             ctx.BeginDraw();
             ctx.SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
@@ -798,12 +800,15 @@ impl Pull {
             let ground = if style.look.is_some() {
                 pane_at(pen, glass, dims)
             } else if style.glass {
-                // Use the flat blur while moving. The lens is made at the resting size.
                 (|| {
                     let (w, h) = dims;
                     let face = D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h };
                     tile::shadow(pen, w, h)?;
-                    if let Some((brush, mon, at)) = glass {
+                    if let Some(bent) = &bent {
+                        let looks = crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_NONE);
+                        let picture = ctx.CreateBitmap(D2D_SIZE_U { width: (r.right - r.left) as u32, height: (r.bottom - r.top) as u32 }, Some(bent.as_ptr().cast()), (r.right - r.left) as u32 * 4, &looks)?;
+                        ctx.DrawBitmap(&picture, Some(&pen.px(face)), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+                    } else if let Some((brush, mon, at)) = glass {
                         through(pen, brush, mon, at, face, ROUND)?;
                     }
                     let shade = if self.dark { (0.0, 0.0, 0.0) } else { (1.0, 1.0, 1.0) };
@@ -2158,7 +2163,7 @@ fn finish_pull(d: &mut Desk, i: usize, target: Option<(Size, RECT)>) -> Option<(
         (c.kind, Place::Desktop(r.left, r.top), size)
     });
     c.drawn = None;
-    // At rest it has its lens, and may be dark where it was light: it fades into that.
+    // At rest it may be dark where it was light: it fades into that.
     let to = from.is_some().then(|| c.shot(&d.canvas, &mut d.walls, Style::of(&d.cfg))).flatten();
     if let (Some(from), Some(to)) = (from, to) {
         let frames = crate::frames::FrameClock::new();
@@ -2216,7 +2221,7 @@ fn pull_frame(d: &mut Desk, hwnd: HWND, generation: usize) -> Option<(Kind, Plac
         None => pull_rect(c, d.press.as_ref()?, cursor()),
     };
     let mut pull = c.pull.take()?;
-    if let Err(e) = pull.draw(&d.canvas, c, r) {
+    if let Err(e) = pull.draw(&d.canvas, &mut d.walls, c, r) {
         crate::health::log(&format!("a desktop widget couldn't be resized: {}", e.message()));
         return finish_pull(d, i, None);
     }

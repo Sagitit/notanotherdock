@@ -1,35 +1,18 @@
 //! Liquid glass drawn by a pixel shader on the graphics card (`lens.hlsl`): a picture of the
-//! screen behind a piece of glass, bent at its edge, frosted and coloured. For glass that stays
-//! where it is: the capsules on the top bar and the cards on the desktop. (The dock's own glass
-//! and the pop-ups' are bent by Windows as they move: see `slab`.)
+//! screen behind a piece of glass, bent at its edge, frosted and coloured. For the cards on the
+//! desktop, which are pictures themselves. (All other glass is bent by Windows as it moves: see
+//! `slab`.) Also: whether glass is light or dark for what's behind it.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use crate::material::{Part, PARTS};
-use windows::UI::Composition::*;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Direct2D::Common::*;
-use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::Win32::Graphics::Dxgi::IDXGISurface;
-use windows::Win32::System::WinRT::Composition::ICompositionDrawingSurfaceInterop;
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindow, IsWindowVisible};
 use windows::core::*;
-
-/// What a piece of glass is.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Kind {
-    /// A whole card, drawn into a picture of its own.
-    Card,
-    /// A widget's capsule on the top bar, which has its own blur and shade behind it: only the
-    /// bent rim is drawn, and the bar shows through the middle.
-    Bar,
-}
 
 /// How the glass looks, the same for every piece.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -63,39 +46,23 @@ struct Optics {
     sigma: f32,
     /// How much of the sharp picture shows at the edge and in the middle.
     clear: (f32, f32),
-    /// Only the rim is drawn: the live copy underneath is the middle.
-    ring: bool,
     /// Colour boost, dimming of what's bright, milkiness, edge glow.
     tone: [f32; 4],
-    /// Shadow strength, reach, drop (none here: what's round the glass isn't drawn), and how much of a rim-only piece's edge shows (0: the whole
-    /// piece is drawn).
-    shade: [f32; 4],
 }
 
-/// Everything about how a piece `w` by `h`, with corners `radius` round, is drawn at scale `s`.
-fn optics(kind: Kind, look: Look, radius: f32, w: f32, h: f32, s: f32) -> Optics {
+/// Everything about how a card `w` by `h`, with corners `radius` round, is drawn at scale `s`.
+fn optics(look: Look, radius: f32, w: f32, h: f32, s: f32) -> Optics {
     let half = w.min(h) * 0.5;
     let radius = radius.min(half).max(0.0);
     let band = crate::slab::band(radius, half, s);
-    let thick = band * 1.3 * crate::slab::thickness(look.bend);
-    let light = if kind == Kind::Bar { look.light } else { look.panels_light };
-    // One material: the same frost, colour and shade whatever the piece is.
-    let sigma = look.blur * s;
-    let tone = [look.vivid, if light { 0.0 } else { look.dim }, if light { look.milk } else { 0.0 }, 0.42];
-    let rim = if kind == Kind::Bar { 0.6 } else { 0.0 };
-    Optics { radius, band, thick, sigma, clear: (0.8, 0.0), ring: true, tone, shade: [0.0, 1.0, 0.0, rim] }
-}
-
-/// The nine-grid inset along a side `side` long: the corner, never past the middle.
-fn inset(radius: f32, side: f32) -> f32 {
-    (radius.ceil() + 2.0).min(((side - 1.0) * 0.5).floor()).max(0.0)
+    // As soft as it always was, in the wallpaper's own colours (the card's tint goes over it);
+    // only its edge is sharp enough to show the bend.
+    Optics { radius, band, thick: band * 1.3 * crate::slab::thickness(look.bend), sigma: 22.0 * s, clear: (0.5, 0.0), tone: [1.0, 0.0, 0.0, 0.3] }
 }
 
 /// How far outside a piece the screen shows in it, at the widest its bevel gets.
 pub fn draws_in(look: Look, s: f32) -> i32 {
-    let band = 24.0 * s;
-    let thick = band * 1.3 * (1.0 - (-look.bend.max(0.0) / 5.0).exp());
-    (thick * 1.15 + look.blur * s * 3.0).ceil() as i32 + 1
+    crate::slab::room(s) + (look.blur * s * 3.0).ceil() as i32
 }
 
 /// How far from a piece the screen is needed to draw it: the furthest the bevel turns light from,
@@ -104,40 +71,7 @@ fn reach(o: &Optics) -> i32 {
     (o.thick * 1.15 + o.sigma * 2.5).ceil() as i32 + 4
 }
 
-struct Piece {
-    host: ContainerVisual,
-    hwnd: isize,
-    part: Part,
-    sprite: SpriteVisual,
-    nine: CompositionNineGridBrush,
-    surface: CompositionDrawingSurface,
-    radius: f32,
-    s: f32,
-    /// Where it rests in its window (px).
-    at: Cell<Option<[f32; 4]>>,
-    /// What the picture shows now: the display pixels under the piece, and the look.
-    painted: Cell<Option<([i32; 4], Look)>>,
-    /// The display pixels it was last seen over, and when it last moved.
-    seen: Cell<Option<[i32; 4]>>,
-    changed: Cell<Instant>,
-    /// The display its picture came from.
-    drawn: Cell<Option<RECT>>,
-    /// Light or dark by itself, whatever the dock is (a capsule on the top bar, whose words
-    /// follow the wallpaper under the bar).
-    light: Cell<Option<bool>>,
-    born: Instant,
-    /// Something changed behind it since its picture was drawn, and when that was.
-    due: Cell<bool>,
-    at_time: Cell<Instant>,
-    /// When its picture was last seen not to be black, while the dock was settling in.
-    looked: Cell<Option<Instant>>,
-    /// Its surface's size and the nine-grid's insets, as last set.
-    size: Cell<(u32, u32)>,
-    insets: Cell<(f32, f32)>,
-}
-
 thread_local! {
-    static PIECES: RefCell<Vec<Rc<Piece>>> = const { RefCell::new(Vec::new()) };
     /// Each part's (see `material`).
     static LOOKS: Cell<[Look; PARTS]> = Cell::new([Look::default(); PARTS]);
     static GPU: RefCell<Option<Gpu>> = const { RefCell::new(None) };
@@ -145,205 +79,14 @@ thread_local! {
     static FAILED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The looks every part's pieces are drawn with from now on.
+/// The looks every part's glass is drawn with from now on.
 pub fn set_look(looks: [Look; PARTS]) {
-    if LOOKS.replace(looks) != looks {
-        crate::liquid::nudge();
-    }
+    LOOKS.set(looks);
 }
 
-/// Gives the capsule `host` in window `hwnd` a lens: its picture of the bent rim lies over `body`.
-/// `radius`: its corners (px).
-pub fn add(c: &Compositor, hwnd: HWND, host: &ContainerVisual, body: &SpriteVisual, radius: f32, s: f32) {
-    // Glass made anew (a new look, say) replaces its old lens and keeps its place.
-    let was = remove(host);
-    if crate::access::opaque() || FAILED.get() {
-        return;
-    }
-    let made = (|| -> Result<Piece> {
-        let device = crate::liquid::graphics().ok_or_else(|| Error::from(E_FAIL))?;
-        let surface = device.CreateDrawingSurface(
-            windows::Foundation::Size { Width: 1.0, Height: 1.0 },
-            windows::Graphics::DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            windows::Graphics::DirectX::DirectXAlphaMode::Premultiplied,
-        )?;
-        let source = c.CreateSurfaceBrushWithSurface(&surface)?;
-        source.SetStretch(CompositionStretch::Fill)?;
-        let nine = c.CreateNineGridBrush()?;
-        nine.SetSource(&source)?;
-        let sprite = c.CreateSpriteVisual()?;
-        sprite.SetBrush(&nine)?;
-        sprite.SetRelativeSizeAdjustment(crate::gfx::v2(1.0, 1.0))?;
-        sprite.SetIsVisible(false)?;
-        host.Children()?.InsertAbove(&sprite, body)?;
-        Ok(Piece {
-            host: host.clone(),
-            hwnd: hwnd.0 as isize,
-            part: Part::of(hwnd),
-            sprite,
-            nine,
-            surface,
-            radius,
-            s,
-            at: Cell::new(was.as_ref().and_then(|p| p.at.get())),
-            painted: Cell::new(None),
-            seen: Cell::new(None),
-            changed: Cell::new(Instant::now()),
-            drawn: Cell::new(None),
-            light: Cell::new(was.as_ref().and_then(|p| p.light.get())),
-            born: Instant::now(),
-            due: Cell::new(false),
-            at_time: Cell::new(Instant::now()),
-            looked: Cell::new(None),
-            size: Cell::new((0, 0)),
-            insets: Cell::new((-1.0, -1.0)),
-        })
-    })();
-    match made {
-        Ok(piece) => {
-            if let Ok(mut at) = SETTLING.lock() {
-                at.get_or_insert_with(Instant::now);
-            }
-            PIECES.with(|p| p.borrow_mut().push(Rc::new(piece)));
-            crate::liquid::nudge();
-        }
-        Err(e) => {
-            crate::health::log(&format!("liquid glass: a piece has no lens: {}", e.message()));
-        }
-    }
-}
-
-/// Takes `host`'s lens away, if it has one.
-fn remove(host: &ContainerVisual) -> Option<Rc<Piece>> {
-    let piece = PIECES.with(|p| {
-        let mut p = p.borrow_mut();
-        let i = p.iter().position(|p| p.host == *host)?;
-        Some(p.remove(i))
-    })?;
-    if let Ok(children) = host.Children() {
-        let _ = children.Remove(&piece.sprite);
-    }
-    Some(piece)
-}
-
-/// `host`'s glass is no longer liquid: no lens on it.
-pub fn forget(host: &ContainerVisual) {
-    remove(host);
-}
-
-/// `host`'s glass is light (under dark words) or dark, whatever the dock's is.
-pub fn light(host: &ContainerVisual, light: bool) {
-    let changed = PIECES.with(|p| p.borrow().iter().find(|p| p.host == *host).is_some_and(|p| p.light.replace(Some(light)) != Some(light)));
-    if changed {
-        crate::liquid::nudge();
-    }
-}
-
-/// The windows other than docks and pop-ups that have glass of their own (the top bar), to be
-/// watched for changes behind them.
-pub fn windows_of_their_own() -> Vec<isize> {
-    let mut all: Vec<isize> = PIECES.with(|p| p.borrow().iter().map(|p| p.hwnd).collect());
-    all.sort_unstable();
-    all.dedup();
-    all
-}
-
-/// The glass now in window `hwnd` is on its way out (the window is being built afresh): it
-/// keeps the pictures it has for as long as it shows, and is never drawn again.
-pub fn retire(hwnd: HWND) {
-    PIECES.with(|p| p.borrow_mut().retain(|p| p.hwnd != hwnd.0 as isize));
-}
-
-/// Throws away pictures from the lost capture, leaving the other displays' glass alone.
-pub fn discard(monitor: Option<RECT>) {
-    PIECES.with(|p| {
-        for piece in p.borrow().iter() {
-            if monitor.is_none() || piece.drawn.get() == monitor {
-                piece.forget();
-            }
-        }
-    });
-    GPU.with(|g| {
-        if let Ok(mut g) = g.try_borrow_mut()
-            && let Some(g) = g.as_mut()
-        {
-            (g.sharp, g.half, g.out) = (None, None, None);
-        }
-    });
-    crate::liquid::nudge();
-}
-
-/// What the lenses are drawn from is a new picture altogether: all of them are out of date.
-pub fn stale() {
-    PIECES.with(|p| p.borrow().iter().for_each(|p| p.painted.set(None)));
-}
-
-/// Since when the screen may still be coming together: from the first lens (at sign-in, say)
-/// and from every wake. A picture drawn then can be of a black screen, seen as a thick black
-/// band inside every piece's edge until something behind it changes.
-static SETTLING: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
-const SETTLING_IN: Duration = Duration::from_secs(120);
-/// An edge came out black since [`take_black`] was last asked.
-static BLACK: AtomicBool = AtomicBool::new(false);
-
-fn settling() -> Option<Duration> {
-    SETTLING.lock().ok()?.map(|at| at.elapsed()).filter(|t| *t < SETTLING_IN)
-}
-
-/// The PC is back from sleep.
-pub fn woke() {
-    if let Ok(mut at) = SETTLING.lock() {
-        *at = Some(Instant::now());
-    }
-    // (Pictures from before may give way to black ones: each is looked at again.)
-    PIECES.with(|p| p.borrow().iter().for_each(|p| p.looked.set(None)));
-}
-
-/// Called every few seconds: while settling in, every picture is drawn afresh. `black`: one was
-/// held back since the last call, so it's drawn again even if settling in has just ended.
-pub fn settle_in(black: bool) {
-    if black || settling().is_some() {
-        // (Due, not stale: a stale picture would fade in anew, which shows.)
-        PIECES.with(|p| p.borrow().iter().for_each(|p| p.due.set(true)));
-        crate::liquid::nudge();
-    }
-}
-
-/// Whether an edge has been drawn black: the screen copy it came from may be an old black one.
-pub fn take_black() -> bool {
-    BLACK.swap(false, Ordering::Relaxed)
-}
-
-/// While settling in: whether `piece`'s new picture is black where it shows, and so isn't to be
-/// put up. (A truly black wallpaper reads the same: the plain glass shown instead is black there
-/// too, and after two minutes the picture goes up as it is.)
-fn came_out_black(device: &ID3D11Device, texture: &ID3D11Texture2D, size: (u32, u32), piece: &Piece) -> bool {
-    let Some(age) = settling() else { return false };
-    // (Reading waits for the graphics card: a picture seen to be right is trusted for a second.)
-    if piece.looked.get().is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
-        return false;
-    }
-    let black = read_back(device, texture, size).is_ok_and(|pixels| black_edge(&pixels));
-    piece.looked.set((!black).then(Instant::now));
-    if black && !BLACK.swap(true, Ordering::Relaxed) {
-        crate::health::log(&format!("liquid glass: an edge came out black, {} s after starting or waking", age.as_secs()));
-    }
-    black
-}
-
-/// Whether the parts of a picture (BGRA) that show are all but black.
-fn black_edge(pixels: &[u8]) -> bool {
-    let showing: Vec<u8> = pixels.chunks_exact(4).filter(|p| p[3] > 200).flatten().copied().collect();
-    brightness(&showing).is_some_and(|b| b < 0.03)
-}
-
-#[test]
-fn a_black_edge_is_told_from_a_dark_one() {
-    let black = [0u8, 0, 0, 255].repeat(4);
-    let dusk = [30u8, 20, 15, 255].repeat(4);
-    assert!(black_edge(&black) && !black_edge(&dusk));
-    // Nothing shows: nothing to tell.
-    assert!(!black_edge(&[0u8; 16]));
+/// How `part`'s glass looks now.
+pub fn look(part: Part) -> Look {
+    LOOKS.get()[part as usize]
 }
 
 /// The first `size` pixels of `texture`, waited for.
@@ -367,143 +110,6 @@ fn read_back(device: &ID3D11Device, texture: &ID3D11Texture2D, (w, h): (u32, u32
         ctx.Unmap(&copy, 0);
         Ok(pixels)
     }
-}
-
-/// The capsule `host` rests at `rect` (x, y, width, height, px) in its window.
-pub fn place(host: &ContainerVisual, rect: [f32; 4]) {
-    let moved = PIECES.with(|p| {
-        p.borrow().iter().find(|p| p.host == *host).is_some_and(|p| {
-            let moved = p.at.replace(Some(rect)) != Some(rect);
-            if moved {
-                p.changed.set(Instant::now());
-            }
-            moved
-        })
-    });
-    if moved {
-        crate::liquid::nudge_later(SETTLE);
-    }
-}
-
-impl Piece {
-    /// Throws its picture away: it's of something that may be gone.
-    fn forget(&self) {
-        if self.drawn.take().is_none() {
-            return;
-        }
-        let _ = self.sprite.SetIsVisible(false);
-        self.painted.set(None);
-        self.due.set(false);
-    }
-}
-
-/// Forgets the pieces that have gone.
-fn prune() {
-    PIECES.with(|p| {
-        p.borrow_mut().retain(|p| unsafe { IsWindow(HWND(p.hwnd as *mut _)) }.as_bool() && (p.host.Parent().is_ok() || p.born.elapsed() < Duration::from_secs(2)));
-    });
-}
-
-/// The display's picture the lenses are drawn from, and where the display is on the screen.
-pub struct Screen<'a> {
-    pub texture: &'a ID3D11Texture2D,
-    pub monitor: RECT,
-}
-
-/// A piece that just moved is drawn once it has stayed put this long, past the end of any glide:
-/// drawing during a movement costs the screen a frame.
-const SETTLE: Duration = Duration::from_millis(100);
-
-/// Draws the pictures that are out of date, for the pieces on `screen`'s display: all of window
-/// `changed`'s (something changed behind it), and any that rest somewhere new. True while some
-/// wait for their piece to stop moving (ask again shortly).
-pub fn paint(device: &ID3D11Device, screen: &Screen, changed: &[isize]) -> bool {
-    if FAILED.get() {
-        return false;
-    }
-    prune();
-    let pieces: Vec<Rc<Piece>> = PIECES.with(|p| p.borrow().clone());
-    let looks = LOOKS.get();
-    let mut waiting = false;
-    let m = screen.monitor;
-    for piece in pieces {
-        // A window that's out of sight keeps no picture: it would be an old one by the time
-        // it shows again.
-        if !unsafe { IsWindowVisible(HWND(piece.hwnd as *mut _)) }.as_bool() {
-            piece.forget();
-            continue;
-        }
-        let Some([x, y, w, h]) = piece.at.get() else { continue };
-        if w < 4.0 || h < 4.0 {
-            continue;
-        }
-        let mut window = RECT::default();
-        if unsafe { GetWindowRect(HWND(piece.hwnd as *mut _), &mut window) }.is_err() {
-            continue;
-        }
-        // The display pixels under it.
-        // (In Arabic the window is mirrored: places in it are counted from its right edge, and
-        // what's drawn in it shows flipped.)
-        let mirrored = crate::gfx::is_mirrored(HWND(piece.hwnd as *mut _));
-        let across = if mirrored { window.right - (x + w).round() as i32 } else { window.left + x.round() as i32 };
-        let (left, top) = (across - m.left, window.top + y.round() as i32 - m.top);
-        let under = [left, top, w.round() as i32, h.round() as i32];
-        let centre = (left + under[2] / 2, top + under[3] / 2);
-        if centre.0 < 0 || centre.1 < 0 || centre.0 >= m.right - m.left || centre.1 >= m.bottom - m.top {
-            continue;
-        }
-        // (Its window may be what moves it, sliding the dock away, say: that counts too.)
-        if piece.seen.replace(Some(under)).is_some_and(|was| was != under) {
-            piece.changed.set(Instant::now());
-        }
-        let look = looks[piece.part as usize];
-        let look = match piece.light.get() {
-            Some(light) => Look { light, ..look },
-            None => look,
-        };
-        let painted = piece.painted.get();
-        if changed.contains(&piece.hwnd) {
-            piece.due.set(true);
-        }
-        if painted == Some((under, look)) {
-            if !piece.due.get() {
-                continue;
-            }
-            // (While what's behind keeps changing, a video say: as often as the live copy is.)
-            if piece.at_time.get().elapsed() < crate::liquid::pace() {
-                waiting = true;
-                continue;
-            }
-        }
-        // On the move: drawn again once it rests.
-        if painted.is_some_and(|(was, l)| l == look && was != under) && piece.changed.get().elapsed() < SETTLE {
-            let _ = piece.sprite.SetIsVisible(false);
-            piece.painted.set(Some(([i32::MIN; 4], look)));
-            waiting = true;
-            continue;
-        }
-        match draw(device, screen.texture, &piece, under, mirrored, look) {
-            Ok(true) => {}
-            // Black: plain glass for now, and the bend comes once there's a picture.
-            Ok(false) => {
-                piece.forget();
-                piece.painted.set(Some((under, look)));
-                piece.due.set(false);
-                piece.at_time.set(Instant::now());
-                continue;
-            }
-            Err(e) => {
-                crate::health::log(&format!("liquid glass: a lens couldn't be drawn: {}", e.message()));
-                return false;
-            }
-        }
-        piece.painted.set(Some((under, look)));
-        piece.drawn.set(Some(m));
-        piece.due.set(false);
-        piece.at_time.set(Instant::now());
-        let _ = piece.sprite.SetIsVisible(true);
-    }
-    waiting
 }
 
 /// A display's wallpaper on the graphics card, for glass drawn into a picture of one's own (the
@@ -549,22 +155,14 @@ pub fn still(backdrop: &Backdrop, under: [i32; 4], radius: f32, s: f32, mirrored
     if FAILED.get() || under[2] < 4 || under[3] < 4 {
         return None;
     }
-    let look = LOOKS.get()[Part::Desktop as usize];
-    let mut o = optics(Kind::Card, look, radius, under[2] as f32, under[3] as f32, s);
-    // A desktop card is as soft as it always was, in the wallpaper's own colours (the card's tint
-    // goes over it); only its edge is sharp enough to show the bend.
-    o.sigma = 22.0 * s;
-    o.clear = (0.5, 0.0);
-    o.tone = [1.0, 0.0, 0.0, 0.3];
-    // (A picture by itself: the whole card is drawn.)
-    o.ring = false;
+    let o = optics(look(Part::Desktop), radius, under[2] as f32, under[3] as f32, s);
     let device = &backdrop.device;
     let drawn = GPU.with(|g| -> Result<Vec<u8>> {
         let mut g = g.borrow_mut();
         if g.as_ref().is_none_or(|g| g.device != *device) {
             *g = Some(Gpu::new(device).inspect_err(|_| FAILED.set(true))?);
         }
-        let (out, (w, h)) = g.as_mut().ok_or_else(|| Error::from(E_FAIL))?.render(&backdrop.texture, under, 0, &o, s, mirrored)?;
+        let (out, (w, h)) = g.as_mut().ok_or_else(|| Error::from(E_FAIL))?.render(&backdrop.texture, under, &o, s, mirrored)?;
         read_back(device, &out.texture, (w, h))
     });
     drawn.inspect_err(|e| crate::health::log(&format!("liquid glass: a card couldn't be drawn: {}", e.message()))).ok()
@@ -606,7 +204,6 @@ struct Constants {
     texel: [f32; 4],
     shape: [f32; 4],
     tone: [f32; 4],
-    shade: [f32; 4],
     clear: [f32; 4],
 }
 
@@ -709,13 +306,12 @@ impl Gpu {
         }
     }
 
-    /// Draws the picture of a piece over the display pixels `under`, `m` of room round it.
-    /// Returns it and its size.
-    fn render(&mut self, screen: &ID3D11Texture2D, under: [i32; 4], m: i32, o: &Optics, s: f32, mirrored: bool) -> Result<(Texture, (u32, u32))> {
+    /// Draws the picture of a piece over the display pixels `under`. Returns it and its size.
+    fn render(&mut self, screen: &ID3D11Texture2D, under: [i32; 4], o: &Optics, s: f32, mirrored: bool) -> Result<(Texture, (u32, u32))> {
         let [left, top, w, h] = under;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { screen.GetDesc(&mut desc) };
-        let far = reach(o).max(m);
+        let far = reach(o);
         // The part of the display needed.
         let (x0, y0) = ((left - far).max(0), (top - far).max(0));
         let (x1, y1) = ((left + w + far).min(desc.Width as i32), (top + h + far).min(desc.Height as i32));
@@ -724,7 +320,7 @@ impl Gpu {
         }
         let (rw, rh) = ((x1 - x0) as u32, (y1 - y0) as u32);
         let (hw, hh) = (rw.div_ceil(2), rh.div_ceil(2));
-        let size = ((w + 2 * m) as u32, (h + 2 * m) as u32);
+        let size = (w as u32, h as u32);
         let device = self.device.clone();
         let sharp = Self::room(&device, &mut self.sharp, rw, rh)?;
         let half = match self.half.as_ref().filter(|t| t[0].w >= hw && t[0].h >= hh) {
@@ -759,13 +355,12 @@ impl Gpu {
                 self.pass(&ctx, &self.blur, &c, [Some(&half[1].view), None], &half[0].target, (hw, hh));
             }
             let c = Constants {
-                glass: [m as f32, m as f32, w as f32, h as f32],
-                origin: [(left - m - x0) as f32, (top - m - y0) as f32, rw as f32 - 0.5, rh as f32 - 0.5],
+                glass: [0.0, 0.0, w as f32, h as f32],
+                origin: [(left - x0) as f32, (top - y0) as f32, rw as f32 - 0.5, rh as f32 - 0.5],
                 texel: [1.0 / sharp.w as f32, 1.0 / sharp.h as f32, 0.5 / half[0].w as f32, 0.5 / half[0].h as f32],
                 shape: [o.radius, o.band, o.thick, s],
                 tone: o.tone,
-                shade: o.shade,
-                clear: [o.clear.0, o.clear.1, if mirrored { 1.0 } else { 0.0 }, if o.ring { 1.0 } else { 0.0 }],
+                clear: [o.clear.0, o.clear.1, if mirrored { 1.0 } else { 0.0 }, 0.0],
                 ..Default::default()
             };
             self.pass(&ctx, &self.lens, &c, [Some(&sharp.view), Some(&half[0].view)], &out.target, size);
@@ -774,56 +369,6 @@ impl Gpu {
     }
 }
 
-/// Draws `piece`'s picture of what's in `screen` under it, and puts it on its surface.
-/// False: it came out black and wasn't put there (see [`came_out_black`]).
-fn draw(device: &ID3D11Device, screen: &ID3D11Texture2D, piece: &Piece, under: [i32; 4], mirrored: bool, look: Look) -> Result<bool> {
-    let (w, h) = (under[2] as f32, under[3] as f32);
-    let o = optics(Kind::Bar, look, piece.radius, w, h, piece.s);
-    let (picture, size) = GPU.with(|g| -> Result<_> {
-        let mut g = g.borrow_mut();
-        if g.as_ref().is_none_or(|g| g.device != *device) {
-            *g = Some(Gpu::new(device).inspect_err(|_| FAILED.set(true))?);
-        }
-        g.as_mut().ok_or_else(|| Error::from(E_FAIL))?.render(screen, under, 0, &o, piece.s, mirrored)
-    })?;
-    if came_out_black(device, &picture.texture, size, piece) {
-        return Ok(false);
-    }
-    // (Both only when they change: each is work for Windows, on every picture otherwise.)
-    if piece.size.get() != size {
-        piece.surface.Resize(windows::Graphics::SizeInt32 { Width: size.0 as i32, Height: size.1 as i32 })?;
-        piece.size.set(size);
-    }
-    let (across, down) = (inset(o.radius, w), inset(o.radius, h));
-    if piece.insets.replace((across, down)) != (across, down) {
-        piece.nine.SetInsetsWithValues(across, down, across, down)?;
-    }
-    unsafe {
-        let interop: ICompositionDrawingSurfaceInterop = piece.surface.cast()?;
-        let mut off = POINT::default();
-        let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, false)?;
-        let done = (|| -> Result<()> {
-            ctx.SetDpi(96.0, 96.0);
-            let dxgi: IDXGISurface = picture.texture.cast()?;
-            let props = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-                dpiX: 96.0,
-                dpiY: 96.0,
-                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
-                colorContext: std::mem::ManuallyDrop::new(None),
-            };
-            let bitmap = ctx.CreateBitmapFromDxgiSurface(&dxgi, Some(&props))?;
-            let part = D2D_RECT_F { left: 0.0, top: 0.0, right: size.0 as f32, bottom: size.1 as f32 };
-            ctx.DrawImage(&bitmap, Some(&D2D_POINT_2F { x: off.x as f32, y: off.y as f32 }), Some(&part), D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_BOUNDED_SOURCE_COPY);
-            // (Drawn now: the next piece draws into the same texture.)
-            ctx.Flush(None, None)
-        })();
-        drawing.end()?;
-        done.map(|()| true)
-    }
-}
-
-/// The pop-up that opened last is over a pale backdrop.
 static POPUP_PALE: AtomicBool = AtomicBool::new(false);
 
 /// The open pop-ups are the light ones (see [`popup_over`]).
@@ -929,27 +474,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_bevel_never_passes_the_middle_and_the_grid_keeps_it() {
+    fn the_bevel_never_passes_the_middle() {
         for (w, h, r, s) in [(600.0, 70.0, 26.0, 1.0), (40.0, 40.0, 20.0, 2.0), (300.0, 12.0, 6.0, 1.25), (9.0, 9.0, 0.0, 1.0)] {
-            for kind in [Kind::Bar, Kind::Card] {
-                let o = optics(kind, Look::default(), r, w, h, s);
-                assert!(o.band <= w.min(h) * 0.5 + 0.01 && o.radius <= w.min(h) * 0.5, "{o:?}");
-                assert!(2.0 * inset(o.radius, w) < w && 2.0 * inset(o.radius, h) < h);
-                assert!(reach(&o) as f32 >= o.thick);
-            }
+            let o = optics(Look::default(), r, w, h, s);
+            assert!(o.band <= w.min(h) * 0.5 + 0.01 && o.radius <= w.min(h) * 0.5, "{o:?}");
+            assert!(reach(&o) as f32 >= o.thick);
         }
     }
 
     #[test]
-    fn dark_glass_dims_and_the_bend_follows_its_slider() {
-        let dark = Look::default();
-        let light = Look { light: true, panels_light: true, ..dark };
-        assert!(optics(Kind::Bar, dark, 20.0, 300.0, 70.0, 1.0).tone[1] > 0.0);
-        assert_eq!(optics(Kind::Bar, light, 20.0, 300.0, 70.0, 1.0).tone[1], 0.0);
+    fn the_bend_follows_its_slider() {
         // A few steps of bend already show: a few pixels at the edge of a small piece.
-        assert!(optics(Kind::Bar, Look { bend: 3.0, ..dark }, 8.0, 200.0, 36.0, 1.0).thick > 6.0);
+        assert!(optics(Look { bend: 3.0, ..Look::default() }, 8.0, 200.0, 36.0, 1.0).thick > 6.0);
         // No bend asked for, none given.
-        assert_eq!(optics(Kind::Bar, Look { bend: 0.0, ..dark }, 20.0, 300.0, 70.0, 1.0).thick, 0.0);
+        assert_eq!(optics(Look { bend: 0.0, ..Look::default() }, 20.0, 300.0, 70.0, 1.0).thick, 0.0);
     }
 
     #[test]

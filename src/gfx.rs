@@ -107,7 +107,7 @@ thread_local! {
 /// The language changed: the windows that are already up change sides to match.
 /// (A side dock puts itself back when it's rebuilt.)
 pub fn language_changed() {
-    crate::lens::stale();
+    crate::liquid::refresh();
     WINDOWS_MADE.with_borrow(|all| {
         for (hwnd, outer) in all {
             let hwnd = HWND(*hwnd as *mut _);

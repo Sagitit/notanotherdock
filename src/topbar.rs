@@ -512,9 +512,9 @@ struct Bar {
     held_at: f32,
     /// The text and the pill.
     marks: ContainerVisual,
-    /// Under them: the widgets' capsules of Liquid glass, each with its lens (`lens.rs`).
+    /// Under them: the widgets' capsules of Liquid glass, each bending what's behind it.
     under: ContainerVisual,
-    capsules: Vec<((WidgetId, f32, f32), ContainerVisual)>,
+    capsules: Vec<(Capsule, ContainerVisual)>,
     /// Behind the text: the pill under the mouse or an open menu, and the frost.
     pill: SpriteVisual,
     pill_brush: CompositionColorBrush,
@@ -1875,20 +1875,27 @@ impl Bar {
         }
     }
 
-    /// Puts a lens under each of `glass`'s capsules (x, y, width, height), and takes away the
+    /// Puts bent glass under each of `glass`'s capsules (x, y, width, height), and takes away the
     /// ones that have gone.
     fn dress_capsules(&mut self, glass: &[(WidgetId, [f32; 4], f32)]) -> Result<()> {
         let under = self.under.Children()?;
-        let key = |id, rect| capsule_key(id, rect, self.s);
+        let bend = crate::lens::look(crate::material::Part::TopBar).bend;
+        let key = |id, rect| capsule_key(id, rect, self.s, bend);
         self.capsules.retain(|(old, host)| {
             let stays = glass.iter().any(|&(id, rect, _)| key(id, rect) == *old);
             if !stays {
-                crate::lens::forget(host);
                 let _ = under.Remove(host);
             }
             stays
         });
         let c = self.gfx.compositor.clone();
+        let area = if glass.is_empty() || crate::access::opaque() { None } else { crate::liquid::area(&c, self.hwnd) };
+        let Some(area) = area else {
+            crate::liquid::leave(self.hwnd);
+            self.capsules.clear();
+            return under.RemoveAll();
+        };
+        area.set_light(self.shown.ink);
         for &(id, rect, whole) in glass {
             let key = key(id, rect);
             let host = match self.capsules.iter().find(|h| h.0 == key) {
@@ -1898,7 +1905,15 @@ impl Bar {
                     let body = c.CreateSpriteVisual()?;
                     host.Children()?.InsertAtTop(&body)?;
                     under.InsertAtTop(&host)?;
-                    crate::lens::add(&c, self.hwnd, &host, &body, key.1, key.2);
+                    let place = crate::slab::Place {
+                        at: ["X", "Y"].map(|a| format!("q.Offset.{a} + {}", area.pad)),
+                        scale: ["1", "1"],
+                        with: Vec::new(),
+                    };
+                    let mask: CompositionBrush = crate::rim::fading(&self.gfx, key.1, key.2)?.cast()?;
+                    body.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+                    body.SetBrush(&crate::slab::body(&c, &host, &area.visual.cast()?, &place, (key.1, (rect[2], rect[3]), key.2), bend, &mask)?)?;
+                    crate::rim::sheen(&self.gfx, &host.Children()?, &body, key.1, key.2, &|_| {})?.SetOpacity(crate::rim::FADING)?;
                     self.capsules.push((key, host.clone()));
                     host
                 }
@@ -1906,21 +1921,23 @@ impl Bar {
             host.SetOffset(v3(rect[0], rect[1], 0.0))?;
             host.SetSize(v2(rect[2], rect[3]))?;
             host.SetOpacity(whole)?;
-            crate::lens::light(&host, self.shown.ink);
-            crate::lens::place(&host, rect);
         }
         Ok(())
     }
 }
 
-/// Placement and width can change in place. The lens is made with its radius and scale.
-fn capsule_key(id: WidgetId, rect: [f32; 4], s: f32) -> (WidgetId, f32, f32) {
-    (id, rect[3] * 0.5, s)
+/// A capsule's widget, corners, scale and bend.
+type Capsule = (WidgetId, f32, f32, f32);
+
+/// Placement and width can change in place. The glass is made with its radius, scale
+/// and bend.
+fn capsule_key(id: WidgetId, rect: [f32; 4], s: f32, bend: f32) -> Capsule {
+    (id, rect[3] * 0.5, s, bend)
 }
 
 #[test]
-fn a_capsule_keeps_its_lens_only_at_the_same_radius_and_scale() {
-    let key = |rect, s| capsule_key(WidgetId::Weather, rect, s);
+fn a_capsule_keeps_its_glass_only_at_the_same_radius_and_scale() {
+    let key = |rect, s| capsule_key(WidgetId::Weather, rect, s, 40.0);
     let first = key([0.0, 0.0, 80.0, 24.0], 1.0);
     assert_eq!(first, key([5.0, 1.0, 90.0, 24.0], 1.0));
     assert_ne!(first, key([0.0, 0.0, 80.0, 24.0], 1.01));

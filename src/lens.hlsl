@@ -24,11 +24,8 @@ cbuffer Piece : register(b0)
     // Colour boost, how much bright ground is dimmed (dark glass), how much white is mixed in
     // (light glass), glow along the lit edge.
     float4 tone;
-    // Shadow strength, shadow reach (px), shadow drop (px), and how much of a rim-only piece's
-    // edge shows (0: the whole piece is drawn).
-    float4 shade;
-    // How much of the sharp picture shows at the very edge, how much in the middle, whether the
-    // window shows it flipped left to right, and whether only the rim is drawn.
+    // How much of the sharp picture shows at the very edge, how much in the middle, and whether
+    // the window shows it flipped left to right.
     float4 clear;
 };
 
@@ -101,21 +98,9 @@ float4 lens(Screen i) : SV_Target
     float sd = g.z;
     float depth = max(-sd, 0.0);
 
-    // A soft shadow round the glass (in the room the picture has for it).
-    float under = 0.0;
-    if (shade.x > 0.0)
-    {
-        float far = max(rounded(p - mid - float2(0, shade.z), half_, r).z, 0.0);
-        under = shade.x * smoothstep(0.0, 1.0, 1.0 - far / shade.y);
-    }
     float cover = saturate(0.5 - sd);
     if (cover <= 0.0)
-        return float4(0, 0, 0, under);
-    // Only the bent rim: further in, the live copy underneath shows, which is the same glass.
-    float ring = clear.w > 0.5 ? 1.0 - smoothstep(0.6, 1.0, depth / max(shape.y, 1.0)) : 1.0;
-    if (ring <= 0.0)
-        return float4(0, 0, 0, 0);
-
+        return 0.0;
     // The bevel: a quarter of a circle in section. How far the light is turned there follows from
     // how steep it is (Snell's law), most of all at the very edge.
     float x = 1.0 - saturate(depth / band);
@@ -171,14 +156,5 @@ float4 lens(Screen i) : SV_Target
     // (A pinch of noise, or smooth skies band.)
     col += (frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
     col = saturate(col);
-    if (shade.w > 0.0)
-    {
-        // Only the rim, fading inwards: what the piece lies on shows through the middle. (Turned
-        // down on dark glass, to sit with that shade.)
-        float rim = saturate(1.0 - depth / band);
-        float there = cover * shade.w * rim * rim;
-        return float4(col * (tone.z > 0.0 ? 1.0 : 0.75) * there, there);
-    }
-    float there = cover * ring;
-    return float4(col * there, there + under * (1.0 - cover));
+    return float4(col, 1.0) * cover;
 }

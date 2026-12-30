@@ -1256,7 +1256,6 @@ impl Dock {
             Some(l) => { let _ = root.Children()?.Remove(&l.ghost); l._copy }
             None => None,
         };
-        crate::lens::retire(self.hwnd);
         // The dock as it was stays on screen until the new one is whole: Windows may show what
         // there is at any moment of the build, and half a dock must never be it.
         // (On another edge of the screen, the old one has no place to stay in.)
@@ -5070,7 +5069,6 @@ impl Dock {
                     if let Some(liquid) = self.visuals.liquid.as_mut() {
                         dress(liquid, cfg);
                         liquid.redraw();
-                        crate::lens::stale();
                         self.cfg.clone_from(cfg);
                         return;
                     }
@@ -5194,7 +5192,6 @@ impl Dock {
         if let Some(liquid) = self.visuals.liquid.as_mut() {
             dress(liquid, &self.cfg);
             liquid.redraw();
-            crate::lens::stale();
             crate::liquid::refresh();
             self.rebend();
         }
