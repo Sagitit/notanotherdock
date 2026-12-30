@@ -111,7 +111,12 @@ try:
             move(x + dx * i // 24, y + dy * i // 24); time.sleep(.03); out.append((i * .03, np.asarray(ImageGrab.grab((200, 100, 1200, 700)))))
         sheet(name, out, (0, 0, 1000, 600), .5, 6); u.mouse_event(4, 0, 0, 0, 0); f = film((200, 100, 1200, 700), .8); sheet(name + "-end", f, (0, 0, 1000, 600), .5, 6); time.sleep(1); put(name + "-rest", ImageGrab.grab((200, 100, 1200, 700)))
     pull("drag", 400, 250, 120, 60)
-    h = u.FindWindowW("HarborDockDesktopWidget", None); r = (C.c_int * 4)(); u.GetWindowRect(H(h), r); print("card", list(r))
+    all_ = []
+    def each(h, _):
+        b = C.create_unicode_buffer(99); u.GetClassNameW(H(h), b, 99); r = (C.c_int * 4)()
+        if b.value == "HarborDockDesktopWidget" and u.IsWindowVisible(H(h)): u.GetWindowRect(H(h), r); all_.append(list(r))
+        return True
+    u.EnumWindows(EP(each), None); r = max(all_, key=lambda r: r[2] - r[0]); print("card", all_)
     pull("size", r[2] - 24, r[3] - 24, 60, 190)
 except Exception: traceback.print_exc()
 print("alive", p.poll() is None, flush=True); subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True)
