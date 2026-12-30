@@ -90,7 +90,7 @@ try:
         moved = [f"{np.abs(b[1].astype(int) - a[1]).mean():.1f}" for a, b in zip(f, f[1:])]; print(part, "changes", " ".join(moved))
         time.sleep(1.5); put("cc-" + part + "-rest", ImageGrab.grab(cc))
     key(27); time.sleep(1.5)
-    click(cx, cy, True); f = film((760, 560, 1260, 1080), .9); sheet("menu", f, (0, 0, 500, 520), .6, 9); time.sleep(1); put("menu-rest", ImageGrab.grab((760, 560, 1260, 1080))); key(27)
+    wall(False)
   if tag == "more":
     wall(True); time.sleep(3)
     put("bar-rest", ImageGrab.grab((960, 0, 1920, 60)).resize((1920, 120)))

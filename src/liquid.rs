@@ -365,7 +365,7 @@ impl Effects {
 }
 
 /// Colour strength `k` as Direct2D's 5 by 4 matrix (rows: what red, green, blue and alpha give
-/// to each), the same sum the lens's shader does.
+/// to each), the same sum `lens.hlsl` does.
 fn saturation(k: f32) -> [f32; 20] {
     let mut m = [0.0; 20];
     for from in 0..3 {
@@ -377,7 +377,7 @@ fn saturation(k: f32) -> [f32; 20] {
     m
 }
 
-/// How much of a spot dark glass leaves, by how bright it is (as the lens's shader has it): it
+/// How much of a spot dark glass leaves, by how bright it is (as `lens.hlsl` has it): it
 /// turns down what's bright, so white words read.
 fn shade_table(look: &crate::lens::Look, light: bool) -> [f32; 17] {
     std::array::from_fn(|i| {
@@ -425,7 +425,7 @@ struct Wall {
     /// Read on a thread of its own, which tells the dock window when it's there.
     read: Arc<std::sync::OnceLock<Option<crate::mica::Picture>>>,
     bitmap: std::cell::RefCell<Option<ID2D1Bitmap1>>,
-    /// The same for the lenses' shader.
+    /// The same as a texture.
     texture: std::cell::RefCell<Option<(ID3D11Device, ID3D11Texture2D)>>,
 }
 
@@ -460,7 +460,7 @@ impl Wall {
         Wall { read, bitmap: Default::default(), texture: Default::default() }
     }
 
-    /// The picture as a texture on `device`, for the lenses. A new one puts them all out of date.
+    /// The picture as a texture on `device`, to see how bright it is.
     fn texture(&self, device: &ID3D11Device) -> Option<ID3D11Texture2D> {
         if let Some((_, t)) = self.texture.borrow().as_ref().filter(|(d, _)| d == device) {
             return Some(t.clone());
@@ -603,7 +603,7 @@ fn only_the_live_background_of_the_pouring_dock_slows_down() {
 const UNTOLD: std::time::Duration = std::time::Duration::from_millis(8);
 
 const TIMER_PROBE: usize = 0x4C51;
-/// A look again for the lenses' sake (a piece still moving, a brightness still settling).
+/// A look again while a brightness is still settling.
 const TIMER_LENS: usize = 0x4C52;
 /// Compared at an eighth of the size (three halvings), averaged by the graphics card.
 const SHRINK: u32 = 3;
@@ -728,7 +728,7 @@ impl Feed {
 
     /// The pieces of glass on this display, and the part of it each one shows (display pixels).
     fn pieces(&self) -> Vec<(isize, RECT)> {
-        // The blur and the bent rim draw in what's just outside.
+        // The blur and the bend draw in what's just outside.
         let soft = self.looks.iter().map(|look| crate::lens::draws_in(*look, self.s)).max().unwrap_or_default();
         let m = self.monitor;
         let display = RECT { left: 0, top: 0, right: m.right - m.left, bottom: m.bottom - m.top };
@@ -998,7 +998,7 @@ pub fn brightness(r: RECT) -> Option<f32> {
     })
 }
 
-/// Tells the lenses how bright what's behind the main dock is (see `lens::judge`). True while
+/// Tells the glass how bright what's behind the main dock is (see `lens::judge`). True while
 /// it's worth another look soon.
 fn judge(f: &Feed, feed: &std::rc::Rc<std::cell::RefCell<Feed>>) -> bool {
     if !FEEDS.with(|all| all.borrow().first().is_some_and(|first| std::rc::Rc::ptr_eq(first, feed))) {
@@ -1188,7 +1188,7 @@ impl Liquid {
     }
 
     /// Throws away every picture of the screen: the kept frame, what's been copied from it
-    /// (the dock's and the pop-ups' copies, the lenses') and what was seen behind the glass.
+    /// (the dock's and the pop-ups' copies) and what was seen behind the glass.
     fn forget(&mut self) {
         if let Ok(mut f) = self.feed.try_borrow_mut() {
             f.last = None;
@@ -1320,7 +1320,7 @@ impl Liquid {
     }
 
     /// The real window can disappear from the capture in one frame. Keep the
-    /// previous brush over the new one briefly. All lenses share this transition,
+    /// previous brush over the new one briefly. All the pieces share this transition,
     /// and later updates keep drawing into the new surface while it plays.
     fn blend(&mut self, f: &Feed) -> Result<()> {
         let (wr, shown) = dock_rects(self.hwnd, f.s).ok_or_else(|| Error::from(E_FAIL))?;

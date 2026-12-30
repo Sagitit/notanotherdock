@@ -385,7 +385,7 @@ fn glass_looks(cfg: &Config) -> [crate::lens::Look; crate::material::PARTS] {
     })
 }
 
-/// Tells the copy of the screen, and the lenses drawn from it, how the glass is to look.
+/// Tells the copy of the screen, and the desktop cards' own glass, how the glass is to look.
 fn dress(liquid: &mut crate::liquid::Liquid, cfg: &Config) {
     let looks = glass_looks(cfg);
     liquid.set_look(looks);
