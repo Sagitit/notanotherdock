@@ -1104,9 +1104,6 @@ Your picture	صورتك
 Dongles need BatteryHub	أجهزة الدونجل تحتاج BatteryHub
 No level	لا مستوى
 No devices	لا توجد أجهزة
-Low	منخفض
-In use	قيد الاستخدام
-Device	جهاز
 Open BatteryHub	فتح BatteryHub
 No devices. {HUB_NOTE}	لا توجد أجهزة. {HUB_NOTE}
  (charging)	 (قيد الشحن)
@@ -1121,7 +1118,6 @@ Memory {}% ({} of {} GB)	الذاكرة {}% ({} من {} GB)
 GPU {g}%	معالج الرسومات {g}%
 CPU {}%	المعالج {}%
 Up	رفع
-Free	متاحة
 System	النظام
 {} of {} GB	{} من {} GB
 999 KB/s	999 KB/s
@@ -1137,9 +1133,6 @@ Can't update	تعذر التحديث
 Set up	إعداد
 Offline	غير متصل
 Stale	قديمة
-Closed	مغلق
-Company	الشركة
-Market	السوق
 Stocks: add symbols in Settings	الأسهم: أضف رموزًا في الإعدادات
 {} · {} · {} · as of {}	{} · {} · {} · حتى {}
 Weekly	أسبوعي
@@ -1150,9 +1143,6 @@ Check Codex CLI sign-in or connection	تحقق من تسجيل دخول Codex CL
 No Claude usage available	لا يتوفر استخدام Claude
 Waiting for the next usage reading	بانتظار قراءة الاستخدام التالية
 Usage	الاستخدام
-Provider	المزوّد
-Status	الحالة
-No data	لا بيانات
 Week	أسبوع
 Usage window {}	فترة الاستخدام {}
 used so far	مستخدم حتى الآن
@@ -1175,7 +1165,6 @@ Thunderstorm	عاصفة رعدية
 Set city	تعيين المدينة
 City not found	لم يُعثر على المدينة
 No city	لا مدينة
-High / low	العظمى / الصغرى
 High {}, low {}	العظمى {}، الصغرى {}
 Waiting for the weather…	بانتظار الطقس…
 Open the forecast	فتح توقعات الطقس

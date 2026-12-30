@@ -1104,9 +1104,6 @@ Your picture	Sua imagem
 Dongles need BatteryHub	Dispositivos com dongle precisam do BatteryHub
 No level	Sem nível
 No devices	Nenhum dispositivo
-Low	Fraca
-In use	Em uso
-Device	Dispositivo
 Open BatteryHub	Abrir o BatteryHub
 No devices. {HUB_NOTE}	Nenhum dispositivo. {HUB_NOTE}
  (charging)	 (carregando)
@@ -1121,7 +1118,6 @@ Memory {}% ({} of {} GB)	Memória {}% ({} de {} GB)
 GPU {g}%	GPU {g}%
 CPU {}%	CPU {}%
 Up	Envio
-Free	Livre
 System	Sistema
 {} of {} GB	{} de {} GB
 999 KB/s	999 KB/s
@@ -1137,9 +1133,6 @@ Can't update	Não atualiza
 Set up	Configurar
 Offline	Offline
 Stale	Desatualizado
-Closed	Fechado
-Company	Empresa
-Market	Mercado
 Stocks: add symbols in Settings	Ações: adicione símbolos nas Configurações
 {} · {} · {} · as of {}	{} · {} · {} · às {}
 Weekly	Semanal
@@ -1150,9 +1143,6 @@ Check Codex CLI sign-in or connection	Verifique o login do Codex CLI ou a conex�
 No Claude usage available	Sem dados de uso do Claude
 Waiting for the next usage reading	Aguardando a próxima leitura
 Usage	Uso
-Provider	Provedor
-Status	Status
-No data	Sem dados
 Week	Semana
 Usage window {}	Janela de uso {}
 used so far	usado até agora
@@ -1175,7 +1165,6 @@ Thunderstorm	Tempestade
 Set city	Definir cidade
 City not found	Cidade não encontrada
 No city	Sem cidade
-High / low	Máx. / mín.
 High {}, low {}	Máx. {}, mín. {}
 Waiting for the weather…	Aguardando o clima…
 Open the forecast	Abrir a previsão

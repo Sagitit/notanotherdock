@@ -1104,9 +1104,6 @@ Your picture	你的图片
 Dongles need BatteryHub	接收器需要 BatteryHub
 No level	无电量
 No devices	没有设备
-Low	电量低
-In use	使用中
-Device	设备
 Open BatteryHub	打开 BatteryHub
 No devices. {HUB_NOTE}	没有设备。{HUB_NOTE}
  (charging)	（充电中）
@@ -1121,7 +1118,6 @@ Memory {}% ({} of {} GB)	内存 {}%（{}/{} GB）
 GPU {g}%	GPU {g}%
 CPU {}%	CPU {}%
 Up	上传
-Free	可用
 System	系统
 {} of {} GB	{}/{} GB
 999 KB/s	999 KB/s
@@ -1137,9 +1133,6 @@ Can't update	无法更新
 Set up	设置
 Offline	离线
 Stale	已过时
-Closed	休市
-Company	公司
-Market	市场
 Stocks: add symbols in Settings	股票：请在设置中添加代码
 {} · {} · {} · as of {}	{} · {} · {} · 截至 {}
 Weekly	每周
@@ -1150,9 +1143,6 @@ Check Codex CLI sign-in or connection	请检查 Codex CLI 登录或网络
 No Claude usage available	没有可用的 Claude 用量
 Waiting for the next usage reading	正在等待下一次读数
 Usage	用量
-Provider	提供方
-Status	状态
-No data	无数据
 Week	周
 Usage window {}	用量周期 {}
 used so far	目前已用
@@ -1175,7 +1165,6 @@ Thunderstorm	雷暴
 Set city	设置城市
 City not found	未找到城市
 No city	未设城市
-High / low	最高 / 最低
 High {}, low {}	最高 {}，最低 {}
 Waiting for the weather…	正在等待天气…
 Open the forecast	打开天气预报

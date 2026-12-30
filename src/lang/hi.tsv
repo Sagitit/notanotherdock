@@ -1104,9 +1104,6 @@ Your picture	आपकी तस्वीर
 Dongles need BatteryHub	डोंगल डिवाइस के लिए BatteryHub चाहिए
 No level	स्तर नहीं
 No devices	कोई डिवाइस नहीं
-Low	कम
-In use	उपयोग में
-Device	डिवाइस
 Open BatteryHub	BatteryHub खोलें
 No devices. {HUB_NOTE}	कोई डिवाइस नहीं। {HUB_NOTE}
  (charging)	 (चार्ज हो रहा)
@@ -1121,7 +1118,6 @@ Memory {}% ({} of {} GB)	मेमोरी {}% ({} / {} GB)
 GPU {g}%	GPU {g}%
 CPU {}%	CPU {}%
 Up	अपलोड
-Free	खाली
 System	सिस्टम
 {} of {} GB	{} / {} GB
 999 KB/s	999 KB/s
@@ -1137,9 +1133,6 @@ Can't update	अपडेट नहीं हो रहा
 Set up	सेट करें
 Offline	ऑफ़लाइन
 Stale	पुराना
-Closed	बंद
-Company	कंपनी
-Market	बाज़ार
 Stocks: add symbols in Settings	स्टॉक: सेटिंग्स में प्रतीक जोड़ें
 {} · {} · {} · as of {}	{} · {} · {} · {} तक
 Weekly	साप्ताहिक
@@ -1150,9 +1143,6 @@ Check Codex CLI sign-in or connection	Codex CLI साइन-इन या क�
 No Claude usage available	Claude उपयोग उपलब्ध नहीं
 Waiting for the next usage reading	अगली रीडिंग की प्रतीक्षा
 Usage	उपयोग
-Provider	प्रदाता
-Status	स्थिति
-No data	डेटा नहीं
 Week	सप्ताह
 Usage window {}	उपयोग अवधि {}
 used so far	अब तक उपयोग
@@ -1175,7 +1165,6 @@ Thunderstorm	आँधी-तूफ़ान
 Set city	शहर चुनें
 City not found	शहर नहीं मिला
 No city	कोई शहर नहीं
-High / low	अधिकतम / न्यूनतम
 High {}, low {}	अधिकतम {}, न्यूनतम {}
 Waiting for the weather…	मौसम की प्रतीक्षा…
 Open the forecast	पूर्वानुमान खोलें

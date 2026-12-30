@@ -1104,9 +1104,6 @@ Your picture	自分の画像
 Dongles need BatteryHub	ドングル機器には BatteryHub が必要
 No level	残量不明
 No devices	機器がありません
-Low	残量少
-In use	使用中
-Device	機器
 Open BatteryHub	BatteryHub を開く
 No devices. {HUB_NOTE}	機器がありません。{HUB_NOTE}
  (charging)	（充電中）
@@ -1121,7 +1118,6 @@ Memory {}% ({} of {} GB)	メモリ {}%（{}/{} GB）
 GPU {g}%	GPU {g}%
 CPU {}%	CPU {}%
 Up	上り
-Free	空き
 System	システム
 {} of {} GB	{}/{} GB
 999 KB/s	999 KB/s
@@ -1137,9 +1133,6 @@ Can't update	更新できません
 Set up	設定する
 Offline	オフライン
 Stale	古いデータ
-Closed	終了
-Company	企業
-Market	市場
 Stocks: add symbols in Settings	株価: 設定で銘柄を追加してください
 {} · {} · {} · as of {}	{} · {} · {} · {} 時点
 Weekly	週間
@@ -1150,9 +1143,6 @@ Check Codex CLI sign-in or connection	Codex CLI のサインインか接続を�
 No Claude usage available	Claude の使用量がありません
 Waiting for the next usage reading	次の読み取りを待っています
 Usage	使用量
-Provider	提供元
-Status	状態
-No data	データなし
 Week	週
 Usage window {}	使用期間 {}
 used so far	これまでの使用分
@@ -1175,7 +1165,6 @@ Thunderstorm	雷雨
 Set city	都市を設定
 City not found	都市が見つかりません
 No city	都市未設定
-High / low	最高 / 最低
 High {}, low {}	最高 {}、最低 {}
 Waiting for the weather…	天気を待っています…
 Open the forecast	予報を開く

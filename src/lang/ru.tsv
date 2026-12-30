@@ -1104,9 +1104,6 @@ Your picture	Ваша картинка
 Dongles need BatteryHub	Нужен BatteryHub
 No level	Нет данных
 No devices	Нет устройств
-Low	Низкий
-In use	Используется
-Device	Устройство
 Open BatteryHub	Открыть BatteryHub
 No devices. {HUB_NOTE}	Нет устройств. {HUB_NOTE}
  (charging)	 (заряжается)
@@ -1121,7 +1118,6 @@ Memory {}% ({} of {} GB)	Память {}% ({} из {} ГБ)
 GPU {g}%	ГП {g}%
 CPU {}%	ЦП {}%
 Up	Отдача
-Free	Свободно
 System	Система
 {} of {} GB	{} из {} ГБ
 999 KB/s	999 КБ/с
@@ -1137,9 +1133,6 @@ Can't update	Не обновляется
 Set up	Настроить
 Offline	Не в сети
 Stale	Устарело
-Closed	Закрыт
-Company	Компания
-Market	Рынок
 Stocks: add symbols in Settings	Акции: добавьте тикеры в параметрах
 {} · {} · {} · as of {}	{} · {} · {} · на {}
 Weekly	Неделя
@@ -1150,9 +1143,6 @@ Check Codex CLI sign-in or connection	Проверьте вход в Codex CLI �
 No Claude usage available	Данные о расходе Claude недоступны
 Waiting for the next usage reading	Ждём следующие данные
 Usage	Расход
-Provider	Поставщик
-Status	Состояние
-No data	Нет данных
 Week	Неделя
 Usage window {}	Период расхода {}
 used so far	израсходовано
@@ -1175,7 +1165,6 @@ Thunderstorm	Гроза
 Set city	Указать город
 City not found	Город не найден
 No city	Нет города
-High / low	Макс. / мин.
 High {}, low {}	Макс. {}, мин. {}
 Waiting for the weather…	Ожидание погоды…
 Open the forecast	Открыть прогноз
