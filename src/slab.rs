@@ -4,8 +4,8 @@
 //! and turns back there.
 //!
 //! Windows' compositor does the bending itself, from the dock's live copy of the screen
-//! (`liquid`): the piece shows the copy as it is, and over it lie a few soft rings along the edge,
-//! each with the same picture drawn in towards the middle, the outermost one nearly all the way. Where
+//! (`liquid`): the piece shows the copy as it is, and over it lie two soft rings along the edge,
+//! each with the same picture drawn in towards the middle, the outer one nearly all the way. Where
 //! the piece is on the screen is part of the sum, so what shows in the glass is what's behind it
 //! in every picture Windows draws, however the piece slides or grows, with nothing drawn anew and
 //! nothing to swap when it comes to rest.
@@ -40,11 +40,7 @@ pub struct Ring {
 }
 
 /// The rings of a piece at 100% with the bend slider at 24, from the inside out.
-const RINGS: [Ring; 3] = [
-    Ring { scale: 0.72, full: 10.0, gone: 21.0 },
-    Ring { scale: 0.37, full: 6.0, gone: 13.0 },
-    Ring { scale: 0.04, full: 1.8, gone: 8.0 },
-];
+const RINGS: [Ring; 2] = [Ring { scale: 0.58, full: 8.0, gone: 19.0 }, Ring { scale: 0.04, full: 2.0, gone: 9.0 }];
 /// How far in from the edge lies what the light is drawn in towards (px at 100%), where the piece
 /// is large enough and its corners aren't rounder.
 const HEART: f32 = 40.0;
@@ -68,9 +64,10 @@ pub fn band(radius: f32, half: f32, s: f32) -> f32 {
     (radius.min(half).max(0.0) * 0.9).clamp(12.0 * s, 24.0 * s).min(half).max(1.0)
 }
 
-/// The room (px) a copy of the screen has round a window.
+/// The room (px) a copy of the screen has round a window. (The bend looks inwards, so nothing
+/// from further out shows.)
 pub fn room(s: f32) -> i32 {
-    (64.0 * s).ceil() as i32 + 2
+    (8.0 * s).ceil() as i32 + 2
 }
 
 /// The rings of a piece `size` large with corners `radius` round, for the slider's `bend`.
@@ -79,10 +76,11 @@ fn rings(radius: f32, size: (f32, f32), s: f32, bend: f32) -> Vec<Ring> {
     if thick <= 0.0 {
         return Vec::new();
     }
-    // (It may still be to grow.)
-    let half = size.0.max(4.0 * radius).min(size.1.max(4.0 * radius)) * 0.5;
+    // (It may still be to be sized.)
+    let least = size.0.min(size.1);
+    let half = if least + 1.0 < 2.0 * radius || least <= 1.0 { 2.0 * radius } else { least * 0.5 };
     let wide = s * (half / (SMALL * s)).clamp(0.4, 1.0) * thick.max(1.0).sqrt();
-    let most = radius.max(half).max(2.0);
+    let most = half.max(2.0);
     RINGS.map(|r| Ring { scale: 1.0 - (1.0 - r.scale) * thick.min(1.0), full: (r.full * wide).min(most * 0.5), gone: (r.gone * wide).min(most) }).to_vec()
 }
 
@@ -174,7 +172,7 @@ mod tests {
         }
         // It draws in further up to 24, and reaches further in from there.
         let of = |bend| rings(26.0, (300.0, 78.0), 1.0, bend);
-        assert!(of(12.0)[2].scale > of(24.0)[2].scale && of(24.0)[2].scale == of(40.0)[2].scale && of(40.0)[2].gone > of(24.0)[2].gone);
+        assert!(of(12.0)[1].scale > of(24.0)[1].scale && of(24.0)[1].scale == of(40.0)[1].scale && of(40.0)[1].gone > of(24.0)[1].gone);
     }
 
     #[test]
@@ -182,7 +180,7 @@ mod tests {
         for (radius, size, s, bend) in [(26.0, (300.0, 78.0), 1.0, 40.0), (21.0, (80.0, 80.0), 1.0, 24.0), (40.0, (900.0, 600.0), 2.0, 48.0), (15.0, (120.0, 30.0), 1.25, 24.0), (8.0, (0.0, 0.0), 1.25, 3.0)] {
             let all = rings(radius, size, s, bend);
             assert_eq!(all.len(), RINGS.len());
-            assert!(all.iter().all(|r| r.scale < 1.0 && r.scale > 0.0 && r.full < r.gone && r.gone <= size.0.min(size.1).max(4.0 * radius) * 0.5), "{all:?}");
+            assert!(all.iter().all(|r| r.scale < 1.0 && r.scale > 0.0 && r.full < r.gone && r.gone <= if size.0 > 0.0 { size.0.min(size.1) * 0.5 } else { 2.0 * radius }), "{all:?}");
             assert!(all.windows(2).all(|w| w[1].scale < w[0].scale && w[1].gone <= w[0].gone), "{all:?}");
         }
     }
@@ -191,6 +189,6 @@ mod tests {
     fn no_bend_asked_for_none_given() {
         assert!(rings(20.0, (300.0, 70.0), 1.0, 0.0).is_empty());
         // A few steps already show, on a small menu's piece too.
-        assert!(rings(8.0, (200.0, 36.0), 1.0, 3.0)[2].scale < 0.7);
+        assert!(rings(8.0, (200.0, 36.0), 1.0, 3.0)[1].scale < 0.7);
     }
 }

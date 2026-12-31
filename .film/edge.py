@@ -107,6 +107,14 @@ def warm():
     d.polygon([(1835, 540), (1800, 1080), (1870, 1080)], fill=(26, 26, 66)); d.rectangle((1828, 560, 1842, 700), fill=(26, 26, 66))
     for i in range(12): d.ellipse((1200 + i * 50, 720 + (i % 3) * 14, 1280 + i * 50, 800), fill=(240, 160, 150))
     d.rectangle((0, 770, 1920, 1080), fill=(240, 160, 150)); return im
+def sweep():
+    # Sweeping folds of blue, teal and sand, soft and sharp in turn.
+    yy, xx = np.mgrid[:1080, :1920].astype(float); r = np.hypot(xx - 2050, (yy - 1350) * 1.05); b = np.arctan2(1350 - yy, 2050 - xx)
+    stops = [(300, (70, 160, 225)), (620, (90, 175, 230)), (700, (20, 60, 205)), (800, (0, 70, 215)), (860, (0, 165, 200)), (960, (120, 170, 160)), (1060, (45, 135, 205)), (1150, (150, 185, 170)), (1230, (20, 120, 200)), (1330, (200, 215, 225)), (1345, (150, 175, 215)), (1900, (200, 190, 200))]
+    k = r + 60 * np.sin(b * 5 + r / 300)
+    a = np.stack([np.interp(k, [s for s, _ in stops], [c[i] for _, c in stops]) for i in range(3)], -1)
+    a += (14 * np.sin(k / 9 + b * 3) * np.clip((k - 850) / 200, 0, 1) * np.clip((1320 - k) / 100, 0, 1))[..., None]
+    return Image.fromarray(np.clip(a, 0, 255).astype("uint8")).filter(ImageFilter.GaussianBlur(1.5))
 walls = {"warm": warm(), "silk": silk(), "dusk": dusk(), "page": page(False)}
 BASE = dict(liquid_bend=24.0, liquid_blur=3.5, liquid_vivid=1.2, liquid_dark=10.0, liquid_rim=60.0, magnification=1.25)
 
@@ -118,26 +126,25 @@ def names(p):
     return out
 big = lambda box, k=3: (lambda i: i.resize((i.width * k, i.height * k), Image.NEAREST))(ImageGrab.grab(box))
 H1 = int(34 * S)
-for wn, style, theme in (("warm", "color", "light"), ("dusk", "glass", "light"), ("silk", "glass", "light")):
+OWN = dict(liquid_bend=24.0, liquid_blur=1.0, liquid_vivid=1.55, liquid_dark=0.0, liquid_rim=0.0)
+CLEAR = dict(liquid_bend=24.0, liquid_blur=1.3, liquid_vivid=1.3, liquid_dark=4.0, liquid_rim=65.0)
+walls["sweep"] = sweep()
+walls["night"] = page(True)
+for wn, theme, sn, st in (("sweep", "dark", "clear", CLEAR), ("sweep", "light", "clear2", CLEAR), ("night", "dark", "clear", CLEAR), ("page", "light", "clear", CLEAR), ("warm", "light", "clear", CLEAR), ("sweep", "dark", "own", OWN)):
     walls[wn].save(r"D:\w.bmp"); u.SystemParametersInfoW(20, 0, r"D:\w.bmp", 3); time.sleep(1)
     import winreg
     k = winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
     for v in ("AppsUseLightTheme", "SystemUsesLightTheme"): winreg.SetValueEx(k, v, 0, winreg.REG_DWORD, int(theme == "light"))
-    json.dump({**base, **BASE, "top_bar": True, "liquid_widgets": style, "theme": theme, "glass_theme": theme, "stocks": True, "stocks_symbols": "AAPL, MSFT", "resources": True}, open(cfgd + r"\config.json", "w")); move(960, 300)
-    p = subprocess.Popen([exe], env=dict(os.environ, HARBOR_LIQUID_TEST="1")); time.sleep(16); w = f"{wn}-{style}-{theme}"
+    json.dump({**base, **st, "top_bar": True, "liquid_widgets": "glass", "theme": theme, "glass_theme": theme, "stocks": True, "stocks_symbols": "AAPL, MSFT", "resources": True, "magnification": 1.25, "pinned": []}, open(cfgd + r"\config.json", "w")); move(960, 300)
+    p = subprocess.Popen([exe], env=dict(os.environ, HARBOR_LIQUID_TEST="1")); time.sleep(15); w = f"{wn}-{sn}"
     try:
-        put(f"{w}-bar", ImageGrab.grab((0, 0, 1920, H1)), 95)
-        top = [n for n in names(p) if n[4] <= H1 + 4 and n[2] >= 0 and 20 < n[3] - n[1] < 500]; print(w, top)
-        for i, (n, a, b, c, d) in enumerate(top):
-            if a < 500 or i > 4: continue
-            move((a + c) // 2, (b + d) // 2); time.sleep(.7); put(f"{w}-hover{i}", big((max(a - 20, 0), 0, min(c + 20, 1920), H1), 4), 95)
-        move(960, 300); time.sleep(.5)
-        z = [n for n in top if n[1] >= 500]
-        if z: a, b, c, d = z[0][1:]; click((a + c) // 2, (b + d) // 2); time.sleep(1.5); put(f"{w}-open", ImageGrab.grab((max(a - 250, 0), 0, min(max(a - 250, 0) + 800, 1920), 600)), 93); key(27); time.sleep(.8)
-        b = named(p, "Recycle Bin"); x = (b[0] + b[2]) // 2; click(x, (b[1] + b[3]) // 2, True); time.sleep(1.5); put(f"{w}-menu", ImageGrab.grab((x - 300, 640, x + 300, 1080)), 93); key(27); time.sleep(.8)
+        put(f"{w}-bar", big((1080, 0, 1500, H1), 3), 95)
+        b = named(p, "Recycle Bin"); x = (b[0] + b[2]) // 2; put(f"{w}-dock", big((x - 220, 960, x + 220, 1080), 2), 93)
+        click(x, (b[1] + b[3]) // 2, True); time.sleep(1.5); put(f"{w}-menu", ImageGrab.grab((x - 300, 640, x + 300, 1080)), 93); key(27); time.sleep(.8)
+        top = [n for n in names(p) if n[4] <= H1 + 4 and n[2] >= 0 and 20 < n[3] - n[1] < 500]
         q = [n for n in top if any(s in n[0].lower() for s in ("quick settings", "control center", "controls"))]
-        if q: a, b, c, d = q[0][1:]; click((a + c) // 2, (b + d) // 2); time.sleep(2); put(f"{w}-cc", ImageGrab.grab((1920 - int(520 * S), 0, 1920, int(760 * S))), 93)
-        key(27); time.sleep(.8); a, b, c, d = top[-1][1:]; click((a + c) // 2, (b + d) // 2); time.sleep(2); put(f"{w}-nc", ImageGrab.grab((1920 - int(520 * S), 0, 1920, int(760 * S))), 93)
+        a, b, c, d = q[0][1:]; click((a + c) // 2, (b + d) // 2); time.sleep(2); put(f"{w}-cc", ImageGrab.grab((1920 - int(420 * S), 0, 1920, int(600 * S))), 95)
+        key(27); time.sleep(.8)
     except Exception: traceback.print_exc()
     p.kill(); time.sleep(2)
 log = os.path.join(os.environ["TEMP"], "HarborDock", "harbor-dock.log"); print(open(log, encoding="utf8", errors="replace").read()[-1500:])
