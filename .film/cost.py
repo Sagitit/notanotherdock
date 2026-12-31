@@ -59,43 +59,49 @@ def offs(a, ref):
 import threading
 dwm = next(int(l.split('","')[1]) for l in subprocess.run(["tasklist", "/fo", "csv", "/nh", "/fi", "imagename eq dwm.exe"], capture_output=True, text=True).stdout.splitlines() if l.startswith('"dwm'))
 import psutil
-wall(True); move(960, 300)
-p = subprocess.Popen([exe], env=dict(os.environ, HARBOR_LIQUID_TEST="1")); time.sleep(18)
-D, W = psutil.Process(p.pid), psutil.Process(dwm)
+
+wall(True)
 gaps = []
 def flush():
     was = time.perf_counter()
     while True:
         C.windll.dwmapi.DwmFlush(); now = time.perf_counter(); gaps.append(now - was); was = now
 threading.Thread(target=flush, daemon=True).start()
+W = psutil.Process(dwm)
 def cpu(q): t = q.cpu_times(); return t.user + t.system
-def cost(name, secs, go=None):
-    gaps.clear(); a = cpu(D), cpu(W); t = time.perf_counter()
-    if go: go()
-    while time.perf_counter() - t < secs: time.sleep(.02)
-    took = time.perf_counter() - t; g = list(gaps); b = cpu(D), cpu(W); md, mw = D.memory_info(), W.memory_info()
-    print(f"COST {tag} {name:18} pictures/s {len(g) / took:5.1f} longest {max(g or [0]) * 1000:5.0f} ms  dock {100 * (b[0] - a[0]) / took:5.1f}% dwm {100 * (b[1] - a[1]) / took:6.1f}%  private MB dock {md.private / 1e6:6.1f} dwm {mw.private / 1e6:7.1f}  handles {D.num_handles()} {W.num_handles()}", flush=True)
-try:
-    where = named(p, "Quick Settings", "Control Center", "Ethernet", "Network", "Volume"); at = ((where[0] + where[2]) // 2, (where[1] + where[3]) // 2)
-    def toggle():
-        u.SetCursorPos(*at); u.mouse_event(2, 0, 0, 0, 0); time.sleep(.05); u.mouse_event(4, 0, 0, 0, 0)
-    # Something behind the dock that changes all the while, as on a PC in use.
-    mover = subprocess.Popen([sys.executable, os.path.abspath(r".film\mover.py")]); time.sleep(3)
-    def round_(n):
-        cost(f"{n} rest", 5)
-        cost(f"{n} open", 1.2, toggle); time.sleep(.5); cost(f"{n} open rest", 3)
-        cost(f"{n} edit", 1.5, lambda: click(1130, 978)); cost(f"{n} edit rest", 3)
-        if n == 0: put(f"cc", ImageGrab.grab((700, 200, 1400, 1080)))
-        cost(f"{n} done", 1.5, lambda: click(1130, 978)); cost(f"{n} close", 1.2, toggle); time.sleep(1)
-    cost("mover only", 5); round_(0)
-    for block in (1, 2):
-        for _ in range(12): toggle(); time.sleep(.9); toggle(); time.sleep(.9)
-        round_(12 * block)
-        for i in range(40): move(760 + (i * 60) % 400, 1040); time.sleep(.06)
-        move(960, 300); time.sleep(1); cost(f"hovered {40 * block}", 5)
-    mover.kill(); time.sleep(2); cost("nothing moves", 5)
-except Exception: traceback.print_exc()
-print("alive", p.poll() is None, flush=True); subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True)
-time.sleep(3); mw = W.memory_info(); print(f"COST {tag} after the dock is gone: dwm {mw.private / 1e6:.1f} MB", flush=True)
+def threads(): return {t.id: t.user_time + t.system_time for t in W.threads()}
+def run(way, live, moving):
+    json.dump(dict(base, show_in_recordings=not live), open(cfgd + r"\config.json", "w"))
+    move(960, 300); p = subprocess.Popen([exe], env=dict(os.environ, HARBOR_LIQUID_TEST="1", HARBOR_SLAB=str(way))); time.sleep(14); D = psutil.Process(p.pid)
+    name = f"{tag}{way} {'live' if live else 'wall'}{' moving' if moving else ''}"
+    mover = subprocess.Popen([sys.executable, os.path.abspath(r".film\mover.py")]) if moving else None; time.sleep(2)
+    def cost(what, secs, go=None, n=1):
+        d = w = took = 0; g = []; by = {}
+        for _ in range(n):
+            gaps.clear(); a = cpu(D), cpu(W); ta = threads(); t = time.perf_counter()
+            if go: go()
+            while time.perf_counter() - t < secs: time.sleep(.02)
+            took += time.perf_counter() - t; g += list(gaps); d += cpu(D) - a[0]; w += cpu(W) - a[1]
+            for k, v in threads().items(): by[k] = by.get(k, 0) + v - ta.get(k, 0)
+        top = " ".join(f"{100 * v / took:.0f}" for v in sorted(by.values(), reverse=True)[:5])
+        print(f"COST {name:16} {what:10} pictures/s {len(g) / took:5.1f} longest {max(g or [0]) * 1000:4.0f} ms  dock {100 * d / took:5.1f}% dwm {100 * w / took:6.1f}% (threads {top})  dwm ms a picture {1000 * w / max(1, len(g)):5.2f}  MB dock {D.memory_info().private / 1e6:.0f} dwm {W.memory_info().private / 1e6:.0f}", flush=True)
+    try:
+        where = named(p, "Quick Settings", "Control Center", "Ethernet", "Network", "Volume") or (1140, 1030, 1160, 1050); at = ((where[0] + where[2]) // 2, (where[1] + where[3]) // 2)
+        def toggle():
+            u.SetCursorPos(*at); u.mouse_event(2, 0, 0, 0, 0); time.sleep(.05); u.mouse_event(4, 0, 0, 0, 0)
+        def hover():
+            for i in range(60): move(700 + (i * 25) % 500, 1040); time.sleep(.015)
+        cost("rest", 4); cost("hover", 1.2, hover, 3); 
+        if not live and not moving: put(f"dock{way}", ImageGrab.grab((560, 960, 1460, 1080)).resize((1800, 240)))
+        move(960, 300); time.sleep(1); toggle(); time.sleep(2); cost("open rest", 4)
+        def both(): click(1130, 978); time.sleep(.9); click(1130, 978)
+        both(); time.sleep(1.5)
+        cost("edit+done", 2.4, both, 4)
+        if not live and not moving: put(f"cc{way}", ImageGrab.grab((960, 480, 1320, 1010)).resize((1080, 1590)))
+    except Exception: traceback.print_exc()
+    if mover: mover.kill()
+    print("alive", p.poll() is None, flush=True); p.kill(); time.sleep(3)
+for way in ([0, 1, 2, 3, 4] if tag == "new" else [0]):
+    for live, moving in ((False, False), (True, False), (True, True)): run(way, live, moving)
 log = os.path.join(os.environ["TEMP"], "HarborDock", "harbor-dock.log")
 print(open(log, encoding="utf8", errors="replace").read()[-1500:] if os.path.exists(log) else "no log")

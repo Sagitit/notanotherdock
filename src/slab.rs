@@ -72,9 +72,69 @@ impl Bevel {
     /// The strips from the edge inwards: where each begins and ends (whole px from the edge), and
     /// where what it shows does.
     fn strips(&self) -> Vec<([f32; 2], [f32; 2])> {
-        let mut at: Vec<f32> = STEPS.iter().map(|k| (k * self.band).round()).collect();
+        let few = [0.0, 0.09, 0.36, 1.0];
+        let mut at: Vec<f32> = (if way() == 1 { &few[..] } else { &STEPS[..] }).iter().map(|k| (k * self.band).round()).collect();
         at.dedup();
         at.windows(2).map(|w| ([w[0], w[1]], [w[0] - self.turn(w[0]), w[1] - self.turn(w[1])])).collect()
+    }
+}
+
+fn way() -> u32 {
+    static WAY: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *WAY.get_or_init(|| std::env::var("HARBOR_SLAB").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
+}
+
+/// One stretch of the bend: the picture made so far, which reaches `from` px past the piece all
+/// round, squeezed to reach only `to`, all of it outside the depth `keep`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Step {
+    from: f32,
+    to: f32,
+    keep: f32,
+}
+
+impl Bevel {
+    fn steps(&self, out: f32, way: u32) -> Vec<Step> {
+        let at = |d: f32| d - self.turn(d);
+        let b = self.band;
+        // Inside to out: each knot (depth in the glass) is where the bend gets steeper.
+        let knots: &[f32] = match way { 2 => &[0.36, 0.09], 3 => &[0.15], _ => &[] };
+        // Where the glass's very edge (0) and depth `d` have come to after the steps so far.
+        let mut steps = Vec::new();
+        let (mut keep, mut reach) = (b, 0.0f32);
+        let mut maps: Vec<(f32, f32)> = Vec::new();
+        let through = |maps: &[(f32, f32)], d: f32| maps.iter().fold(d, |u, &(keep, slope)| if u < keep { keep - slope * (keep - u) } else { u });
+        for k in knots {
+            let d = k * b;
+            let u = through(&maps, d);
+            let slope = ((keep - at(d)) / (keep - u)).max(1.0);
+            let from = (slope * (keep + reach) - keep).round().max(reach);
+            let slope = (keep + from) / (keep + reach);
+            steps.push(Step { from, to: reach, keep });
+            maps.push((keep, slope));
+            reach = from;
+            keep = through(&maps, d);
+        }
+        steps.push(Step { from: out.max(reach), to: reach, keep });
+        steps.reverse();
+        steps
+    }
+}
+
+impl Step {
+    fn grid(&self, c: &Compositor, q: &CompositionObject, from: &CompositionVisualSurface) -> Result<CompositionBrush> {
+        let grid = c.CreateNineGridBrush()?;
+        grid.SetSource(&filled(c, from)?)?;
+        let (source, target) = (self.keep + self.from, self.keep + self.to);
+        for (sides, axis) in [(["Left", "Right"], "X"), (["Top", "Bottom"], "Y")] {
+            // (Windows measures the insets on the picture as filled out to the size it's drawn at.)
+            let inset = format!("({source} * (Max(q.Size.{axis}, 1) + {}) / (Max(q.Size.{axis}, 1) + {}))", 2.0 * self.to, 2.0 * self.from);
+            for side in sides {
+                animate(c, &grid.cast()?, &format!("{side}Inset"), &inset, &[("q", q)])?;
+                animate(c, &grid.cast()?, &format!("{side}InsetScale"), &format!("{target} / {inset}"), &[("q", q)])?;
+            }
+        }
+        grid.cast()
     }
 }
 
@@ -111,6 +171,28 @@ pub fn body(c: &Compositor, piece: &ContainerVisual, copy: &Visual, place: &Plac
     let picture = if out < 1.0 {
         behind
     } else {
+        match way() {
+            2..=4 => {
+                let steps = bevel.steps(out, way());
+                let (last, first) = steps.split_last().unwrap();
+                let mut from = behind;
+                for step in first {
+                    let drawn = c.CreateSpriteVisual()?;
+                    drawn.SetBrush(&step.grid(c, &q, &from)?)?;
+                    let picture = c.CreateVisualSurface()?;
+                    picture.SetSourceVisual(&drawn)?;
+                    let size = format!("Vector2(Max(q.Size.X, 1) + {0}, Max(q.Size.Y, 1) + {0})", 2.0 * step.to);
+                    animate(c, &drawn.cast()?, "Size", &size, &[("q", &q)])?;
+                    animate(c, &picture.cast()?, "SourceSize", &size, &[("q", &q)])?;
+                    from = picture;
+                }
+                let shaped = c.CreateMaskBrush()?;
+                shaped.SetSource(&last.grid(c, &q, &from)?)?;
+                shaped.SetMask(mask)?;
+                return shaped.cast();
+            }
+            _ => {}
+        }
         let down = squeezed(c, &q, &behind, &bevel, out, true)?;
         squeezed(c, &q, &down, &bevel, out, false)?
     };
