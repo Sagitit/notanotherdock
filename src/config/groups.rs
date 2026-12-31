@@ -551,6 +551,9 @@ pub struct BarConfig {
     /// The dock's copy of the person's own picture for it.
     #[serde(rename = "bar_picture")]
     pub picture: String,
+    /// Takes on a maximized window's own look.
+    #[serde(rename = "bar_match")]
+    pub match_window: bool,
     #[serde(rename = "bar_search")]
     pub search: bool,
     #[serde(rename = "bar_window_menu")]
@@ -569,7 +572,7 @@ pub struct BarConfig {
 
 impl Default for BarConfig {
     fn default() -> Self {
-        Self { style: "clear".into(), size: "medium".into(), icon: "dock".into(), picture: String::new(), search: true, window_menu: true, date: true, language: true, language_name: false, widgets: Default::default() }
+        Self { style: "clear".into(), size: "medium".into(), icon: "dock".into(), picture: String::new(), match_window: true, search: true, window_menu: true, date: true, language: true, language_name: false, widgets: Default::default() }
     }
 }
 
