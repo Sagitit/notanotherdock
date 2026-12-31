@@ -107,12 +107,19 @@ fn scene(pen: &Pen, sky: Sign, day: bool, r: D2D_RECT_F, t: f32, light: bool) ->
     match sky {
         Sign::Clear | Sign::MostlyClear => {
             if day {
-                let c = if light { (1.0, 0.66, 0.10) } else { (1.0, 0.90, 0.55) };
-                let breath = (t * 0.7).sin();
-                let b: ID2D1Brush = pen.brush(c, 0.055)?.cast()?;
-                let (x, y) = (r.left + (h * 0.55).min(w / 2.0), r.top + h / 2.0);
-                for (i, k) in [0.45, 0.68, 0.95].into_iter().enumerate() {
-                    pen.dot(x, y, h.min(90.0) * k * (1.0 + 0.09 * breath * (i + 1) as f32 / 2.0), &b);
+                // Sunlight coming in from the top right corner: it thins to nothing with no
+                // edge, so it never reads as a shape behind the words.
+                let (r_, g, b) = if light { (1.0, 0.66, 0.10) } else { (1.0, 0.90, 0.55) };
+                let strength = if light { 0.30 } else { 0.24 } * (1.0 + 0.16 * (t * 0.7).sin());
+                let stops = [(0.0, 1.0), (0.25, 0.6), (0.5, 0.27), (0.75, 0.07), (1.0, 0.0)]
+                    .map(|(position, a)| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: r_, g, b, a: a * strength } });
+                let reach = (h * 1.2).min(w * 0.7).min(190.0) * pen.s;
+                unsafe {
+                    let plain: ID2D1RenderTarget = pen.ctx.cast()?;
+                    let stops = plain.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+                    let corner = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: pen.at(r.right, r.top), gradientOriginOffset: Default::default(), radiusX: reach, radiusY: reach };
+                    let sun: ID2D1Brush = plain.CreateRadialGradientBrush(&corner, None, &stops)?.cast()?;
+                    pen.ctx.FillRectangle(&pen.px(r), &sun);
                 }
             } else {
                 stars(650.0)?;
