@@ -6,7 +6,9 @@ u = C.WinDLL("user32"); H = C.c_void_p; u.SetProcessDpiAwarenessContext(H(-4))
 class DM(C.Structure):
     _fields_ = [("name", C.c_wchar * 32), ("v", C.c_ushort * 4), ("fields", C.c_uint), ("u", C.c_int * 4), ("c", C.c_short * 5), ("form", C.c_wchar * 32), ("lp", C.c_ushort), ("bpp", C.c_uint), ("w", C.c_uint), ("h", C.c_uint), ("rest", C.c_uint * 10)]
 dm = DM(); dm.v[2] = C.sizeof(DM); u.EnumDisplaySettingsW(None, -1, C.byref(dm)); dm.w, dm.h, dm.fields = 1920, 1080, 0x180000; u.ChangeDisplaySettingsW(C.byref(dm), 1); time.sleep(2)
-for code in (0x1043, 0x49): u.SystemParametersInfoW(code, 0, H(1), 3)
+u.SystemParametersInfoW(0x1043, 0, H(1), 3)
+class AI(C.Structure): _fields_ = [("cbSize", C.c_uint), ("iMinAnimate", C.c_int)]
+ai = AI(8, 1); u.SystemParametersInfoW(0x49, 8, C.byref(ai), 3)
 EP = C.WINFUNCTYPE(C.c_bool, H, H)
 def hide(h, _):
     b = C.create_unicode_buffer(200); u.GetClassNameW(H(h), b, 200)

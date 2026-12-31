@@ -29,3 +29,6 @@ jobs:
           foreach ($v in @(@('soft','dark'), @('soft','light'), @('win','dark'), @('win','light'), @('ar','dark'))) {
             python .film\sub.py D:\run\dockhunt.exe $v[0] $v[1]
           }
+      - name: Control center tests that need a desktop
+        if: always()
+        run: cargo "+$env:RUST_TOOLCHAIN" test --release --locked --target-dir D:\t -- --ignored --test-threads=1 the_power_mode compact_edit_mode_keeps hdr_support_controls hidden_dropdown
