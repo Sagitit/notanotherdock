@@ -3886,11 +3886,24 @@ impl Rounded {
 
 /// Draws see-through (`k`: 0 to 1) as a whole: something on its way out, icon and all.
 pub fn faded(ctx: &ID2D1DeviceContext, k: f32, draw: impl FnOnce() -> Result<()>) -> Result<()> {
+    faded_in(ctx, k, &D2D_RECT_F { left: -1.0e7, top: -1.0e7, right: 1.0e7, bottom: 1.0e7 }, draw)
+}
+
+/// [`faded`], for what stays inside `r`: only that much is put aside and blended. (Without it
+/// every fade costs as much as filling the whole picture twice.)
+pub fn faded_in(ctx: &ID2D1DeviceContext, k: f32, r: &D2D_RECT_F, draw: impl FnOnce() -> Result<()>) -> Result<()> {
     if k >= 0.999 {
         return draw();
     }
+    // (Unseen, it's still gone through: the caller may note what it lays down.)
+    if k <= 0.0 {
+        unsafe { ctx.PushAxisAlignedClip(&D2D_RECT_F::default(), D2D1_ANTIALIAS_MODE_ALIASED) };
+        let done = draw();
+        unsafe { ctx.PopAxisAlignedClip() };
+        return done;
+    }
     let mut layer = D2D1_LAYER_PARAMETERS1 {
-        contentBounds: D2D_RECT_F { left: -1.0e7, top: -1.0e7, right: 1.0e7, bottom: 1.0e7 },
+        contentBounds: *r,
         geometricMask: std::mem::ManuallyDrop::new(None),
         maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
         maskTransform: Matrix3x2::identity(),

@@ -728,6 +728,8 @@ struct Quick {
     shown: RefCell<Vec<(Key, Option<Symbol>, bool)>>,
     /// The last frame drawn had something moving in it.
     was_moving: bool,
+    /// Where it was, if that's all that changed.
+    moved_in: Option<RECT>,
     /// The slider being dragged.
     sliding: Option<Slider>,
     /// The soft look's knob that's held or was last, how far it has turned to glass, and since when.
@@ -1147,6 +1149,7 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
             moves_on: RefCell::default(),
             shown: RefCell::default(),
             was_moving: false,
+            moved_in: None,
             sliding: None,
             knob: (None, 0.0, std::time::Instant::now()),
             tracking: false,
@@ -1718,11 +1721,14 @@ impl Quick {
         // (One more frame after the last movement, to draw it at rest.)
         let moving = self.moves_on.borrow().busy();
         if (moving || self.was_moving) && self.edit_anim.is_none() && self.move_anim.is_none() && !turning {
-            if self.soft {
+            let done = !gliding && moving && self.draw_moving();
+            if !done && self.soft {
                 self.draw();
-            } else if !gliding {
+            } else if !done && !gliding {
                 self.render();
             }
+        } else {
+            self.moved_in = None;
         }
         self.was_moving = moving;
         if self.edit_anim.is_none() && self.move_anim.is_none() && !turning && !moving && !coming {
@@ -2334,6 +2340,40 @@ impl Quick {
         self.render();
     }
 
+    /// A frame while only symbols move: just where they are is drawn again. False if it has to
+    /// be all of it.
+    fn draw_moving(&mut self) -> bool {
+        let whole = self.sub.is_none() && self.drag.is_none() && self.resizing.is_none() && self.returning.is_none() && self.sliding.is_none() && self.plate.is_none();
+        let places: Option<Vec<D2D_RECT_F>> = self.moves_on.borrow().busy_ones().map(|key| self.place_of_key(key)).collect();
+        let now = places.filter(|p| whole && !p.is_empty()).map(|p| {
+            let (edge, lift) = (4.0 * self.s, self.lift());
+            p.into_iter().fold(RECT { left: i32::MAX, top: i32::MAX, right: 0, bottom: 0 }, |a, r| RECT {
+                left: a.left.min((r.left - edge).floor() as i32),
+                top: a.top.min((r.top - edge + lift).floor() as i32),
+                right: a.right.max((r.right + edge).ceil() as i32),
+                bottom: a.bottom.max((r.bottom + edge + lift).ceil() as i32),
+            })
+        });
+        // (What has just stopped is still shown as it was on the way: drawn once more, at rest.
+        // The first frame is all drawn: a click changes more than its symbol.)
+        let before = std::mem::replace(&mut self.moved_in, now);
+        let (Some(a), Some(b)) = (now, before) else { return false };
+        let Ok(size) = self.surface.Size() else { return false };
+        let part = RECT { left: a.left.min(b.left).max(0), top: a.top.min(b.top).max(0), right: a.right.max(b.right).min(size.Width as i32), bottom: a.bottom.max(b.bottom).min(size.Height as i32) };
+        part.left < part.right && part.top < part.bottom && self.paint_on(&self.surface, true, None, Some(part)).is_ok()
+    }
+
+    /// Where what `key` moves is, with the button it's on (window pixels).
+    fn place_of_key(&self, key: Key) -> Option<D2D_RECT_F> {
+        let of = |item: Item| self.tile_rects().into_iter().find(|x| x.0 == item).map(|x| x.1);
+        match key {
+            Key::Item(item) => of(item),
+            Key::Media(_) => of(Item::Playing),
+            Key::Level(sl) => Some(self.rect(Hit::Icon(sl))),
+            Key::Hit(hit) => Some(self.rect(hit)),
+        }
+    }
+
     /// Shows it as it is now. While the soft look's controls glide, only where they are has
     /// changed (and the size of one being resized), so the rest of the pictures are kept.
     fn render(&self) {
@@ -2358,7 +2398,7 @@ impl Quick {
         if !self.soft {
             self.held_at.set(None);
         }
-        self.paint_on(&self.surface, controls, None)
+        self.paint_on(&self.surface, controls, None, None)
     }
 
     /// The Windows looks' carried tile, on its own surface in its own window: whole wherever
@@ -2379,12 +2419,13 @@ impl Quick {
             };
             self.held_surface.Resize(size)?;
         }
-        self.paint_on(&self.held_surface, true, Some((hit, tile, r)))?;
+        self.paint_on(&self.held_surface, true, Some((hit, tile, r)), None)?;
         self.show_win_held(r, (w, h));
         Ok(())
     }
 
-    fn paint_on(&self, surface: &CompositionDrawingSurface, controls: bool, only: Option<(Hit, Tile, D2D_RECT_F)>) -> Result<()> {
+    /// Draws it on `surface` (`part`: only there, the rest stays as it was).
+    fn paint_on(&self, surface: &CompositionDrawingSurface, controls: bool, only: Option<(Hit, Tile, D2D_RECT_F)>, part: Option<RECT>) -> Result<()> {
         let s = self.s;
         let (dark, accent) = crate::settings::popup_theme();
         // How round the tiles and buttons are.
@@ -2395,8 +2436,13 @@ impl Quick {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
+            let (ctx, drawing) = crate::gfx::begin_draw_part(&interop, part.as_ref(), &mut off, crate::lang::rtl())?;
             ctx.SetDpi(96.0, 96.0);
+            if let Some(p) = part {
+                off = POINT { x: off.x - p.left, y: off.y - p.top };
+                ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
+                ctx.PushAxisAlignedClip(&D2D_RECT_F { left: p.left as f32, top: p.top as f32, right: p.right as f32, bottom: p.bottom as f32 }, D2D1_ANTIALIAS_MODE_ALIASED);
+            }
             // (One tile by itself: from its own corner, a margin round it.)
             let shift = only.map_or((0.0, 0.0), |(_, _, r)| {
                 let edge = (12.0 * s).ceil();
@@ -2803,12 +2849,15 @@ impl Quick {
                     ctx.GetTransform(&mut m);
                     let et = self.edit_t.clamp(0.0, 1.0);
                     // ("Add a Control" comes in once the sliders have made room.)
-                    let done = self.paint_soft(&ctx, et, &|draw| crate::gfx::faded(&ctx, ((et - 0.25) / 0.75).clamp(0.0, 1.0), draw), controls);
+                    let done = self.paint_soft(&ctx, et, ((et - 0.25) / 0.75).clamp(0.0, 1.0), controls);
                     ctx.SetTransform(&m);
                     done
                 }
                 Some(sub) => self.paint_coming(&ctx, sub, controls, &mut main),
             };
+            if part.is_some() {
+                ctx.PopAxisAlignedClip();
+            }
             drawing.end()?;
             result
         }

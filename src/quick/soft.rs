@@ -895,7 +895,7 @@ impl Quick {
             let (left, top, side) = (lerp(15.0, 16.0, up), lerp(14.0, 16.0, up), lerp(40.0 * tall, 108.0, up));
             let corner = lerp(9.0, 18.0, up);
             let r = D2D_RECT_F { left: card.left + left * s, top: card.top + top * s, right: card.left + (left + side) * s, bottom: card.top + (top + side) * s };
-            crate::gfx::faded(pen.ctx, shown, || match now.and_then(|n| n.art.as_ref().or(n.app_icon.as_ref())) {
+            crate::gfx::faded_in(pen.ctx, shown, &r, || match now.and_then(|n| n.art.as_ref().or(n.app_icon.as_ref())) {
                 Some(pic) => crate::menu::picture(pen.ctx, pic, r.left, r.top, r.right - r.left, corner * s),
                 None => {
                     pen.fill(r, corner * s, pen.ink(0.1))?;
@@ -1063,9 +1063,9 @@ impl Quick {
         self.moving_symbol(pen, Key::Hit(Hit::Power), Symbol::Power, button(Hit::Power)?, 14.0, pen.ink(0.9))
     }
 
-    /// Draws the whole panel. `et`: how far into choosing buttons; `in_add` draws what belongs to
-    /// the "Add" part, as far as that has opened.
-    pub(super) fn paint_soft(&self, ctx: &ID2D1DeviceContext, et: f32, in_add: &dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>, controls: bool) -> Result<()> {
+    /// Draws the whole panel. `et`: how far into choosing buttons; `added`: how far
+    /// what belongs to the "Add" part has come in.
+    pub(super) fn paint_soft(&self, ctx: &ID2D1DeviceContext, et: f32, added: f32, controls: bool) -> Result<()> {
         let s = self.s;
         let lift = self.lift();
         let pen = self.pen(ctx, lift);
@@ -1094,7 +1094,8 @@ impl Quick {
             let spares = self.spare_items();
             let top = self.add_y();
             let shows = clear(None, D2D_RECT_F { left: (SIDE + 2.0) * s, top: top + 2.0 * s, right: (SIDE + 130.0) * s, bottom: top + (ADD_H - 4.0) * s });
-            in_add(&mut || {
+            let line = D2D_RECT_F { left: 0.0, top: top - 4.0 * s, right: W * s, bottom: top + (ADD_H + 4.0) * s };
+            crate::gfx::faded_in(ctx, added, &line, || {
                 let title = if spares.is_empty() { crate::lang::t("Every Control Is Shown") } else { crate::lang::t("Add a Control") };
                 pen.loose(title, D2D_RECT_F { left: (SIDE + 2.0) * s, top: top + 2.0 * s, right: (W - SIDE) * s, bottom: top + (ADD_H - 4.0) * s }, NAME, 0.92 * shows.min(self.above_sliders(top + (ADD_H - 4.0) * s)))
             })?;
@@ -1118,6 +1119,8 @@ impl Quick {
         // The glass of the buttons to add is laid last, so that everything else keeps the piece
         // it has (making one takes long enough to drop frames).
         let mut later = Vec::new();
+        // A control with its marks and its name.
+        let reach = |r: D2D_RECT_F| D2D_RECT_F { bottom: r.bottom + (NAME_H + 14.0) * s, ..grown(r, 14.0 * s) };
         for (hit, item, r) in self.soft_cells(et) {
             let spare = matches!(hit, Hit::Spare(_));
             let pieces = pen.pieces.borrow().len();
@@ -1133,11 +1136,11 @@ impl Quick {
                 self.soft_cell(&pen, hit, item, r, et, true)
             };
             if spare {
-                in_add(&mut || crate::gfx::faded(ctx, room * shows, &mut draw))?;
+                crate::gfx::faded_in(ctx, added * room * shows, &reach(r), &mut draw)?;
                 later.extend(pen.pieces.borrow_mut().drain(pieces..));
             } else if shows < 1.0 {
                 // (Even unseen it's drawn, so that its glass keeps its place in the list.)
-                crate::gfx::faded(ctx, shows, &mut draw)?
+                crate::gfx::faded_in(ctx, shows, &reach(r), &mut draw)?
             } else {
                 draw()?
             }
@@ -1145,9 +1148,10 @@ impl Quick {
         pen.alpha.set(1.0);
         for (i, &sl) in self.sliders.iter().enumerate() {
             // (With nothing to add, there's no room but over these.)
-            let shows = clear(None, self.scaled(card(i, self.sliders_y())));
+            let r = self.scaled(card(i, self.sliders_y()));
+            let shows = clear(None, r);
             pen.alpha.set(shows);
-            crate::gfx::faded(ctx, shows, || self.soft_slider(&pen, i, sl))?;
+            crate::gfx::faded_in(ctx, shows, &reach(r), || self.soft_slider(&pen, i, sl))?;
         }
         pen.alpha.set(1.0);
         self.soft_foot(&pen, et)?;

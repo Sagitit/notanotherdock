@@ -897,7 +897,7 @@ impl Quick {
             let shows = (1.0 - sub.t * 2.2).clamp(0.0, 1.0);
             self.held_at.set(None);
             if shows > 0.0 {
-                let done = crate::gfx::faded(ctx, shows, || self.paint_soft(ctx, 0.0, &|draw| draw(), controls));
+                let done = crate::gfx::faded(ctx, shows, || self.paint_soft(ctx, 0.0, 1.0, controls));
                 unsafe { ctx.SetTransform(&base) };
                 done?;
                 left = self.pieces.take();
