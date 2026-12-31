@@ -138,7 +138,7 @@ pub enum Entry {
     Separator,
     /// A one-line text box: click it and type; Enter offers the text to the caller (as a
     /// toggle of `id`, the text from [`take_typed`]), which may keep the menu open.
-    Field { id: usize, text: String, hint: String, glyph: Option<char> },
+    Field { id: usize, text: String, hint: String, glyph: Option<char>, secret: bool },
     /// A taller item with a picture (and a small logo on its corner), a name, a line under it
     /// and, if `frac` is given, a progress bar: one download in the downloads list.
     Rich { id: usize, pic: Option<Pic>, badge: Option<Pic>, title: String, detail: String, frac: Option<f32> },
@@ -334,7 +334,11 @@ impl Entry {
         Entry::Item { id, text: text.to_string(), glyph: None, mark: Mark::Tick(on), enabled: true, indent: false }
     }
     pub fn field(id: usize, text: &str, hint: &str, glyph: Option<char>) -> Entry {
-        Entry::Field { id, text: text.to_string(), hint: hint.to_string(), glyph }
+        Entry::Field { id, text: text.to_string(), hint: hint.to_string(), glyph, secret: false }
+    }
+    /// A text box for a password: what's typed shows as dots, and it has the caret at once.
+    pub fn secret(id: usize, text: &str, hint: &str, glyph: Option<char>) -> Entry {
+        Entry::Field { id, text: text.to_string(), hint: hint.to_string(), glyph, secret: true }
     }
     pub fn group(text: &str, glyph: Option<char>, entries: Vec<Entry>) -> Entry {
         Entry::Group { text: text.to_string(), glyph, entries }
@@ -827,7 +831,11 @@ pub fn run_with(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, place: Pl
         m.ticks.clear();
         m.unfolding = None;
         m.folding.clear();
-        m.editing = None;
+        // (A password box is there to be typed in: it has the caret from the start.)
+        m.editing = m.entries.iter().find_map(|e| match e {
+            Entry::Field { id, secret: true, .. } => Some((*id, crate::textedit::TextEdit::new(""))),
+            _ => None,
+        });
         m.opener = None;
         m.shown_px = (-1, -1);
         m.region = (-1, -1, -1);
@@ -1946,7 +1954,7 @@ impl Menu {
                             ctx.SetTransform(&(Matrix3x2::rotation(180.0 * turn, centre.x, centre.y) * Matrix3x2::translation(off.x as f32, off.y as f32 + offset * s)));
                             text("\u{E70D}", r, 10.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.7)?.cast()?, icons)?;
                         }
-                        Entry::Field { id, text: t, hint, glyph } => {
+                        Entry::Field { id, text: t, hint, glyph, secret } => {
                             let shift = if nested { INDENT } else { 0.0 };
                             if let Some(g) = glyph.filter(|_| !self.soft) {
                                 text(&g.to_string(), rect(pad + shift, pad + shift + GLYPH_W), 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.83)?.cast()?, icons)?;
@@ -1970,8 +1978,10 @@ impl Menu {
                             let shown = (|| -> Result<()> {
                                 match typing {
                                     Some(te) => {
-                                        let all = te.text();
-                                        let at = |n: usize| self.text_width(&te.before(n), DWRITE_FONT_WEIGHT_NORMAL);
+                                        // (A password shows as dots, one for each of its units.)
+                                        let hide = |t: &str| if *secret { "\u{2022}".repeat(t.encode_utf16().count()) } else { t.to_string() };
+                                        let all = hide(&te.text());
+                                        let at = |n: usize| self.text_width(&hide(&te.before(n)), DWRITE_FONT_WEIGHT_NORMAL);
                                         // Slid along so the caret stays in the box.
                                         let room = br - bl - pad * 2.0 - 2.0;
                                         let scroll = (at(te.caret()) - room).max(0.0);
@@ -2155,12 +2165,16 @@ impl Menu {
         if self.opener.is_some() && self.editing.is_some() && (c == 0x20 || c == 0x0D) {
             return true;
         }
+        let secret = self.editing.as_ref().is_some_and(|e| self.entries.iter().any(|x| matches!(x, Entry::Field { id, secret: true, .. } if *id == e.0)));
         let Some((id, t)) = self.editing.as_mut() else { return false };
         match c {
+            // (A password is never put on the clipboard.)
+            0x03 | 0x18 if secret => {}
             0x08 => t.backspace(),
             0x0D => {
                 // Enter: offered to the caller, who saves it and shows the menu again.
-                let (id, text) = (*id, t.text().trim().to_string());
+                // (A password's spaces are part of it.)
+                let (id, text) = (*id, if secret { t.text() } else { t.text().trim().to_string() });
                 self.editing = None;
                 TYPED.with(|x| *x.borrow_mut() = Some(text));
                 TOGGLED.with(|x| x.set(Some(id)));

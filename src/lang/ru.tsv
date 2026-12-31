@@ -354,10 +354,7 @@ Ethernet	Ethernet
 Wi-Fi	Wi-Fi
 Muted	Без звука
 Mute	Без звука
-Power mode · {}	Режим питания · {}
-Power Mode	Питание
 Sound output	Вывод звука
-No microphone found	Микрофон не найден
 No speakers found	Динамики не найдены
 On	Вкл.
 Off	Выкл.
@@ -1230,3 +1227,36 @@ High	Максимум
 Low	Минимум
 Sunrise	Восход
 Sunset	Закат
+Second screen	Второй экран
+{} of 4 bars	{} из 4 делений
+Wi-Fi is off.	Wi-Fi выключен.
+No Wi-Fi on this PC.	На этом компьютере нет Wi-Fi.
+Windows needs location on to list networks.	Чтобы показать сети, Windows нужна геолокация.
+Allow location	Разрешить геолокацию
+Known networks	Известные сети
+Other networks	Другие сети
+Connecting…	Подключение…
+Didn't connect. Click to try again.	Не удалось подключиться. Нажмите, чтобы повторить.
+Password needed	Нужен пароль
+No networks found.	Сети не найдены.
+Bluetooth is off.	Bluetooth выключен.
+No Bluetooth on this PC.	На этом компьютере нет Bluetooth.
+Working…	Выполняется…
+Click to connect	Нажмите для подключения
+Connects when you turn it on	Подключается при включении
+No paired devices.	Нет сопряжённых устройств.
+Add a device	Добавить устройство
+Windows offers no power modes here.	Windows не предлагает здесь режимы питания.
+Energy saver	Энергосбережение
+PC screen only	Только экран компьютера
+Duplicate	Повторяющийся
+Extend	Расширить
+Second screen only	Только второй экран
+Cast to a TV	Транслировать на телевизор
+Another player	Другой проигрыватель
+Previous track	Предыдущий трек
+Next track	Следующий трек
+Place in the song	Позиция в треке
+Password	Пароль
+Press Enter to join	Нажмите Enter для подключения
+The menu key shows more	Клавиша меню открывает подробности

@@ -354,10 +354,7 @@ Ethernet	Ethernet
 Wi-Fi	Wi-Fi
 Muted	Mudo
 Mute	Sem som
-Power mode · {}	Modo de energia · {}
-Power Mode	Energia
 Sound output	Saída de som
-No microphone found	Nenhum microfone encontrado
 No speakers found	Nenhum alto-falante encontrado
 On	Ativado
 Off	Desativado
@@ -1230,3 +1227,36 @@ High	Máxima
 Low	Mínima
 Sunrise	Nascer do sol
 Sunset	Pôr do sol
+Second screen	Segunda tela
+{} of 4 bars	{} de 4 barras
+Wi-Fi is off.	O Wi-Fi está desligado.
+No Wi-Fi on this PC.	Este PC não tem Wi-Fi.
+Windows needs location on to list networks.	O Windows precisa da localização para listar redes.
+Allow location	Permitir localização
+Known networks	Redes conhecidas
+Other networks	Outras redes
+Connecting…	Conectando…
+Didn't connect. Click to try again.	Não conectou. Clique para tentar de novo.
+Password needed	Exige senha
+No networks found.	Nenhuma rede encontrada.
+Bluetooth is off.	O Bluetooth está desligado.
+No Bluetooth on this PC.	Este PC não tem Bluetooth.
+Working…	Trabalhando…
+Click to connect	Clique para conectar
+Connects when you turn it on	Conecta ao ligar
+No paired devices.	Nenhum dispositivo emparelhado.
+Add a device	Adicionar dispositivo
+Windows offers no power modes here.	O Windows não oferece modos de energia aqui.
+Energy saver	Economia de energia
+PC screen only	Somente tela do PC
+Duplicate	Duplicar
+Extend	Estender
+Second screen only	Somente segunda tela
+Cast to a TV	Transmitir para uma TV
+Another player	Outro player
+Previous track	Faixa anterior
+Next track	Próxima faixa
+Place in the song	Posição na música
+Password	Senha
+Press Enter to join	Pressione Enter para conectar
+The menu key shows more	A tecla de menu mostra mais
