@@ -4361,25 +4361,28 @@ fn glass_pixels(col: &[[f32; 3]], alpha: &[f32], mask: &[f32], w: usize, h: usiz
             let hl = (face.max(0.0) * 1.2).min(1.0) * m;
             let rim = edge * m * 0.35;
             let (c, a) = if colour {
-                // Coloured glass: lighter towards its top, a little see-through towards its
-                // bottom (the tile's colour shows through), a gentle bulge, and a bright rim all
-                // round, strongest on its top edges and again, fainter, on its bottom ones, where
+                // Coloured glass: the app's own colours, a little see-through towards its
+                // bottom (the tile's colour shows through), a gentle bulge, and a soft lit edge,
+                // strongest on its top edges and again, fainter, on its bottom ones, where
                 // light passing through the glass gathers.
-                // Besides the thin rims, add a wide soft glow just
+                // Besides the thin edges, add a wide soft glow just
                 // inside the top edges (fainter inside the bottom ones) and slightly darker sides.
+                // The light stays gentle and the edge is a pale tone of the colour beside it, never
+                // plain white: at dock size a white edge reads as a white line round the logo.
                 let g = if cut { m } else { alpha[i] };
                 let t = ((y as f32 - top) / tall.max(1.0)).clamp(0.0, 1.0);
                 let spec = (face.max(0.0) * 1.3 + (-face).max(0.0) * 0.75).min(1.0) * m;
                 let gyw = (wide[(y + 1).min(h - 1) * w + x] - wide[y.saturating_sub(1) * w + x]) * kw;
-                let glow = (gyw.max(0.0) + (-gyw).max(0.0) * 0.5).min(1.0) * m * 0.4;
+                let glow = (gyw.max(0.0) + (-gyw).max(0.0) * 0.5).min(1.0) * m * 0.16;
                 let gxc = (crisp[y * w + (x + 1).min(w - 1)] - crisp[y * w + x.saturating_sub(1)]) * kc;
                 let gyc = (crisp[(y + 1).min(h - 1) * w + x] - crisp[y.saturating_sub(1) * w + x]) * kc;
                 let side = (gxc.abs() - gyc.abs()).max(0.0).min(1.0) * m;
-                let mut c = mix3(col[i], white, 0.14 * (1.0 - t));
-                c = mix3(c, white, (curve.max(0.0) * 0.35).min(0.35) * m);
+                let mut c = mix3(col[i], white, 0.04 * (1.0 - t));
+                c = mix3(c, white, (curve.max(0.0) * 0.16).min(0.16) * m);
                 c = mix3(c, white, glow);
                 c = [c[0] * (1.0 - 0.22 * side), c[1] * (1.0 - 0.22 * side), c[2] * (1.0 - 0.22 * side)];
-                c = mix3(c, white, spec.max(edge * m * 0.3) * 0.9);
+                let pale = mix3(col[i], white, 0.55);
+                c = mix3(c, pale, spec.max(edge * m * 0.3) * 0.55);
                 // The light may not wash a dark mark out of a lighter tile.
                 let (own, now) = (luminance(col[i]), luminance(c));
                 let gap = surface - own;
@@ -4387,8 +4390,8 @@ fn glass_pixels(col: &[[f32; 3]], alpha: &[f32], mask: &[f32], w: usize, h: usiz
                 if gap > 0.15 && now > most {
                     c = mix3(c, col[i], (now - most) / (now - own).max(1e-4));
                 }
-                let mut a = g * if cut { 0.97 - 0.12 * t } else { 1.0 - 0.12 * t };
-                a += spec * 0.8 * (1.0 - a);
+                let mut a = g * if cut { 0.98 - 0.07 * t } else { 1.0 - 0.07 * t };
+                a += spec * 0.35 * (1.0 - a);
                 // Over its chromatic shadow, which shows only outside the glyph.
                 let sa = s * shade * (1.0 - g);
                 let total = a + sa * (1.0 - a);
