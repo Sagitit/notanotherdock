@@ -289,6 +289,7 @@ impl View<'_> {
                         rows: vec![
                             row("bar_style", "\u{E771}", crate::lang::t("Style"), crate::lang::t("Clear shows your wallpaper as it is. Progressive blur fades out towards the lower edge."), Choice(vec![("clear".into(), crate::lang::t("Clear").into()), ("blur".into(), crate::lang::t("Blur").into()), ("progressive".into(), crate::lang::t("Progressive blur").into()), ("solid".into(), crate::lang::t("Solid").into())])),
                             row("bar_size", "\u{E740}", crate::lang::t("Size"), crate::lang::t("Its height, and how big the words and pictures in it are"), Choice(vec![("small".into(), crate::lang::t("Small").into()), ("medium".into(), crate::lang::t("Medium").into()), ("large".into(), crate::lang::t("Large").into())])),
+                            row("bar_match", "\u{E790}", crate::lang::t("Match the maximized window"), crate::lang::t("The bar takes on its colour or blur, so the two look like one"), Toggle),
                         ],
                     },
                     Section {
