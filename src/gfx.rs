@@ -1459,7 +1459,7 @@ impl Gfx {
                 ctx.say_layout(D2D_POINT_2F { x: x + padx, y: y + pady + scale.max(1.0) }, &layout, &shade, D2D1_DRAW_TEXT_OPTIONS_NONE);
             } else {
                 ctx.FillRoundedRectangle(&pill, &bg);
-                ctx.DrawRoundedRectangle(&pill, &edge, 1.0, None);
+                ctx.DrawRoundedRectangle(&ring(pill.rect, pill.radiusX, 1.0), &edge, 1.0, None);
             }
             ctx.say_layout(D2D_POINT_2F { x: x + padx, y: y + pady }, &layout, &fg, D2D1_DRAW_TEXT_OPTIONS_NONE);
             drawing.end()?;
@@ -1938,7 +1938,7 @@ impl Gfx {
                         let g: Vec<u16> = "\u{E8D6}".encode_utf16().collect();
                         ctx.say(&g, &note, &r, &brush(0.8 * aside)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                     }
-                    let edge = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 }, radiusX: corner, radiusY: corner };
+                    let edge = ring(r, corner, 1.0);
                     ctx.DrawRoundedRectangle(&edge, &ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.14 }, None)?, 1.0, None);
                     if aside < 1.0 {
                         // (So the button on it can be seen, whatever the cover.)
@@ -3590,6 +3590,29 @@ pub struct Rounded {
     /// What the panel sits on, where that isn't the window's root (the search's results): the
     /// glass copies what's behind where it is in the window, not on that.
     pub inside: Option<ContainerVisual>,
+}
+
+/// A line `width` px wide just inside a shape `r` with corners `radius` round (px), as Direct2D
+/// draws lines: along their middle. Its corners are that much less round, so that its outside is
+/// the shape's own.
+pub fn ring(r: D2D_RECT_F, radius: f32, width: f32) -> D2D1_ROUNDED_RECT {
+    let h = width * 0.5;
+    let round = (radius.min((r.bottom - r.top) * 0.5).min((r.right - r.left) * 0.5) - h).max(0.0);
+    D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + h, top: r.top + h, right: r.right - h, bottom: r.bottom - h }, radiusX: round, radiusY: round }
+}
+
+#[test]
+fn a_line_round_a_pill_has_the_pills_own_ends() {
+    let pill = D2D_RECT_F { left: 10.0, top: 4.0, right: 90.0, bottom: 34.0 };
+    // (Also when it's asked to be rounder than it can be.)
+    for radius in [15.0, 40.0] {
+        let line = ring(pill, radius, 2.0);
+        assert_eq!((line.radiusX, line.radiusY), (14.0, 14.0));
+        // The middle of its ends is the pill's.
+        assert_eq!((line.rect.left + line.radiusX, line.rect.right - line.radiusX), (25.0, 75.0));
+        assert_eq!((line.rect.top, line.rect.bottom), (5.0, 33.0));
+    }
+    assert_eq!(ring(pill, 0.0, 2.0).radiusX, 0.0);
 }
 
 /// The corner pieces of `nine` follow `corners`' "Scale".

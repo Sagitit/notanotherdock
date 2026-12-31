@@ -765,9 +765,7 @@ impl Painter<'_> {
     }
 
     pub(crate) fn stroke_rr(&self, r: D2D_RECT_F, rad: f32, c: D2D1_COLOR_F, a: f32, width: f32) -> Result<()> {
-        let h = width / 2.0;
-        let r = rect(r.left + h, r.top + h, r.right - h, r.bottom - h);
-        unsafe { self.ctx.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: rad, radiusY: rad }, &self.brush(c, a)?, width, None) };
+        unsafe { self.ctx.DrawRoundedRectangle(&crate::gfx::ring(r, rad, width), &self.brush(c, a)?, width, None) };
         Ok(())
     }
 
@@ -914,11 +912,9 @@ impl Painter<'_> {
                     let lc = ID2D1RenderTarget::CreateGradientStopCollection(&ctx, &lstops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
                     let lp = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: D2D_POINT_2F { x: g.left, y: g.top }, endPoint: D2D_POINT_2F { x: g.right, y: g.bottom } };
                     let lb = ctx.CreateLinearGradientBrush(&lp, None, &lc)?;
-                    let h = 0.75 * s;
-                    ctx.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rect(g.left + h, g.top + h, g.right - h, g.bottom - h), radiusX: br, radiusY: br }, &lb, 1.5 * s, None);
+                    ctx.DrawRoundedRectangle(&crate::gfx::ring(g, br, 1.5 * s), &lb, 1.5 * s, None);
                 } else {
-                    let h = 0.5 * s.max(1.0).round();
-                    ctx.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rect(g.left + h, g.top + h, g.right - h, g.bottom - h), radiusX: br, radiusY: br }, &self.brush(stroke, a)?, s.max(1.0).round(), None);
+                    ctx.DrawRoundedRectangle(&crate::gfx::ring(g, br, s.max(1.0).round()), &self.brush(stroke, a)?, s.max(1.0).round(), None);
                 }
             }
             for (i, (cr, cg, cb)) in colours.iter().enumerate() {

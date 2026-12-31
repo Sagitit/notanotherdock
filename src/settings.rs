@@ -3992,9 +3992,7 @@ impl Settings {
                     Ok(())
                 };
                 let stroke_rr = |r: D2D_RECT_F, rad: f32, c: D2D1_COLOR_F, a: f32| -> Result<()> {
-                    let h = 0.5 * s.max(1.0).round();
-                    let r = rect(r.left + h, r.top + h, r.right - h, r.bottom - h);
-                    ctx.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: rad, radiusY: rad }, &brush(c, a)?, s.max(1.0).round(), None);
+                    ctx.DrawRoundedRectangle(&crate::gfx::ring(r, rad, s.max(1.0).round()), &brush(c, a)?, s.max(1.0).round(), None);
                     Ok(())
                 };
                 let circle = |x: f32, y: f32, r: f32, c: D2D1_COLOR_F, a: f32| -> Result<()> {

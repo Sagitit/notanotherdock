@@ -2416,7 +2416,7 @@ impl Quick {
                     let hovered = self.hover == Some(hit);
                     if lit < 1.0 {
                         ctx.FillRoundedRectangle(&rr, &brush(if hovered && lit == 0.0 { 0.12 } else { 0.06 })?);
-                        let edge = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 }, ..rr };
+                        let edge = crate::gfx::ring(rr.rect, rr.radiusX, 1.0);
                         ctx.DrawRoundedRectangle(&edge, &brush(0.08)?, 1.0, None);
                     }
                     if lit > 0.0 {
