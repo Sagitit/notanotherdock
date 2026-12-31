@@ -364,6 +364,14 @@ impl Panel {
         self.open.clone().unwrap_or_else(|| self.title.clone())
     }
 
+    /// The weather it shows, if it's the weather's.
+    pub fn weather(&self) -> Option<&Weather> {
+        match &self.content {
+            Content::Weather(w) => Some(w),
+            _ => None,
+        }
+    }
+
     pub fn width(&self) -> f32 {
         if self.look == Look::Tiles { 336.0 } else { 360.0 }
     }
@@ -505,16 +513,25 @@ impl Sheet<'_> {
 
     /// The clicked part's details, on a card from `y`. Returns where it ends.
     fn weather_more(&mut self, w: &Weather, l: f32, y: f32, r: f32) -> Result<f32> {
-        let Some((name, more)) = w.shown() else { return Ok(y) };
-        let tall = w.shown_height();
-        let top = y + 4.0;
+        let (tall, come) = w.shown_now();
+        if tall <= 0.0 {
+            return Ok(y);
+        }
+        // (The gap above comes in with it.)
+        let top = y + 4.0 * (tall / 30.0).min(1.0);
+        let Some((name, more)) = w.shown() else { return Ok(top + tall) };
         self.card(rect(l, top, r, top + tall))?;
-        self.body(name, rect(l + 12.0, top + 6.0, r - 12.0, top + 26.0), 13.0, 600, -1)?;
+        let ink = self.ink();
+        if tall >= 26.0 {
+            self.text(name, rect(l + 12.0, top + 6.0, r - 12.0, top + 26.0), 13.0, 600, -1, ink, 0.96 * come)?;
+        }
         let half = (r - l - 24.0) / 2.0;
         for (i, (label, value)) in more.iter().enumerate() {
             let (x, at) = (l + 12.0 + (i % 2) as f32 * half, top + 28.0 + (i / 2) as f32 * 36.0);
-            self.quiet(label, rect(x, at, x + half - 4.0, at + 16.0), 11.0, -1)?;
-            self.body(value, rect(x, at + 15.0, x + half - 4.0, at + 33.0), 13.0, 600, -1)?;
+            if at + 33.0 <= top + tall + 4.0 {
+                self.text(label, rect(x, at, x + half - 4.0, at + 16.0), 11.0, 400, -1, ink, 0.62 * come)?;
+                self.text(value, rect(x, at + 15.0, x + half - 4.0, at + 33.0), 13.0, 600, -1, ink, 0.96 * come)?;
+            }
         }
         Ok(top + tall)
     }
@@ -1082,9 +1099,7 @@ impl Panel {
                     y = card.bottom + 4.0;
                 }
                 y = s.weather_more(w, l, y, r)?;
-                if w.shown().is_some() {
-                    y += 4.0;
-                }
+                y += 4.0 * (w.shown_now().0 / 30.0).min(1.0);
             }
             Content::Song(m) => {
                 let c = m.pic.as_ref().map_or(PLUM, |p| tint(p));
@@ -1457,7 +1472,7 @@ impl Panel {
         let (l, r) = (PAD, s.w - PAD);
         let mut y = PAD + row * (SIDE + GAP);
         if let Content::Weather(w) = &self.content
-            && w.shown().is_some()
+            && w.shown_now().0 > 0.0
         {
             y = s.weather_more(w, l, y - GAP, r)? + GAP;
         }
