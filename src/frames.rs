@@ -37,6 +37,49 @@ struct FrameState {
     generation: usize,
     frame: usize,
     pending: Pending,
+    timed: Timed,
+}
+
+/// Temporary: how evenly a movement ran, written to the log when it ends.
+#[derive(Default)]
+struct Timed {
+    msg: u32,
+    began: Option<Instant>,
+    last: Option<Instant>,
+    frames: u32,
+    longest: f32,
+    late: u32,
+    waited: u64,
+    worked: f32,
+}
+
+/// Temporary: how long drawing waited for the graphics card so far (microseconds).
+pub static WAITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl Timed {
+    fn frame(&mut self, now: Instant) {
+        if self.began.is_none() {
+            (self.began, self.waited) = (Some(now), WAITED.load(Ordering::Relaxed));
+        }
+        if let Some(last) = self.last {
+            let gap = (now - last).as_secs_f32() * 1000.0;
+            self.longest = self.longest.max(gap);
+            self.late += u32::from(gap > 9.0);
+        }
+        self.last = Some(now);
+        self.frames += 1;
+    }
+
+    fn end(&mut self) {
+        let t = std::mem::take(self);
+        self.msg = t.msg;
+        let (Some(began), Some(last)) = (t.began, t.last) else { return };
+        let ms = (last - began).as_secs_f32() * 1000.0;
+        if t.frames > 8 {
+            let waited = (WAITED.load(Ordering::Relaxed) - t.waited) as f32 / 1000.0;
+            crate::health::log(&format!("TIMED message {:#x}: {} pictures in {ms:.0} ms ({:.0} a second), longest gap {:.1} ms, {} over 9 ms, handler {:.0} ms, waiting to draw {waited:.0} ms", t.msg, t.frames, (t.frames - 1) as f32 * 1000.0 / ms.max(1.0), t.longest, t.late, t.worked));
+        }
+    }
 }
 
 impl FrameState {
@@ -53,6 +96,7 @@ impl FrameState {
     fn stop(&mut self) {
         self.worker = Worker::Stopped;
         self.pending = Pending::Ready;
+        self.timed.end();
     }
 
     // True spends this beat on one post. Missed beats never pile up.
@@ -88,6 +132,7 @@ impl FrameState {
         let resume = self.worker == Worker::Waiting;
         self.worker = Worker::Running;
         self.pending = Pending::Drawing { since: now, missed };
+        self.timed.frame(now);
         Some((self.frame, resume))
     }
 
@@ -95,7 +140,8 @@ impl FrameState {
         if generation != self.generation || frame != self.frame {
             return false;
         }
-        let Pending::Drawing { missed, .. } = self.pending else { return false };
+        let Pending::Drawing { missed, since } = self.pending else { return false };
+        self.timed.worked += now.duration_since(since).as_secs_f32() * 1000.0;
         self.pending = Pending::Ready;
         answered && missed && self.beat(now)
     }
@@ -117,6 +163,7 @@ impl FrameClock {
         // A replacement clock can inherit the same window and message.
         static NEXT: AtomicUsize = AtomicUsize::new(1);
         let generation = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.state.lock().unwrap().timed.msg = msg;
         if self.state.lock().unwrap().start(generation) {
             self.run(hwnd, msg, generation);
         }
