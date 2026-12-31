@@ -613,8 +613,6 @@ struct Menu {
     unfolding: Option<std::time::Instant>,
     /// The weather's details are moving in or out.
     morphing: bool,
-    /// The most room its weather has needed: the window keeps it, so it never jumps as details go.
-    kept_room: f32,
     /// Groups folding away (top-level index, when each started, how long it had been
     /// unfolding by then: its items that never came in stay hidden).
     folding: Vec<(usize, std::time::Instant, f32)>,
@@ -1132,7 +1130,6 @@ fn create(engine: &Rc<Engine>) -> Option<Menu> {
             open: false,
             glows: Vec::new(),
             morphing: false,
-            kept_room: 0.0,
             born: std::time::Instant::now(),
             knobs: Vec::new(),
             ticks: Vec::new(),
@@ -1330,14 +1327,10 @@ impl Menu {
             Some(Entry::Group { entries, .. }) => Some(entries.iter().map(|e| if matches!(e, Entry::Separator) { SEP_H } else { line_h }).sum::<f32>()),
             _ => None,
         });
-        let mut room_h = settled - open_h.unwrap_or(0.0) + tallest_group;
-        if let Some((_, full, now)) = weather_in(&self.entries) {
-            // (Its final size, or the size it's leaving, whichever is larger.)
-            room_h = (room_h + (full - now).max(0.0)).max(self.kept_room);
-            self.kept_room = room_h;
-        } else {
-            self.kept_room = 0.0;
-        }
+        // (A weather panel's window has room for the longest details from the start: a window
+        // that changed size as they came would show one picture out of place.)
+        let spare = weather_in(&self.entries).map_or(0.0, |(_, _, now)| (crate::cards::MOST_DETAILS - now).max(0.0));
+        let room_h = settled - open_h.unwrap_or(0.0) + tallest_group + spare;
         unsafe {
             let s = self.s;
             let anchor = match self.place {

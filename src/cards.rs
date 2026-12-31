@@ -88,6 +88,9 @@ pub fn weather_picked() -> usize {
     WEATHER_PICK.get()
 }
 
+/// The tallest a clicked part's details are (a day's six lines), with the gap above.
+pub const MOST_DETAILS: f32 = 30.0 + 3.0 * 36.0 + 4.0;
+
 /// How long the clicked part's details take to come in.
 const TWEEN_MS: f32 = 220.0;
 
