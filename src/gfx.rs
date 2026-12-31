@@ -3768,7 +3768,9 @@ impl Rounded {
         // dock's glass (not Windows' blur, which only hands out an already-blurred picture).
         let scale = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(gfx.hwnd) }.max(96) as f32 / 96.0;
         let area = if liquid { crate::liquid::area(&gfx.compositor, gfx.hwnd) } else { None };
-        if area.is_some() {
+        if let Some(area) = &area {
+            // (Light over a pale backdrop, as its words are.)
+            area.set_light(!crate::settings::popup_dark());
             // It may have moved or opened: bring its copy up to date.
             crate::liquid::refresh();
         }
@@ -3933,7 +3935,8 @@ impl Shards {
     /// Takes over the settings and the scale. Call when the panel is laid out.
     pub fn dress(&mut self, gfx: &Gfx, cfg: &crate::config::Config, s: f32) {
         self.area = crate::liquid::area(&gfx.compositor, gfx.hwnd);
-        if self.area.is_some() {
+        if let Some(area) = &self.area {
+            area.set_light(!crate::settings::popup_dark());
             crate::liquid::refresh();
         }
         let material = crate::material::of(crate::material::Part::of(gfx.hwnd), cfg);

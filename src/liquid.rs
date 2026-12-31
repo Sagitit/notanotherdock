@@ -57,7 +57,8 @@ pub struct Area {
     wanted: std::cell::Cell<bool>,
     /// Nothing of the screen is on it: not drawn yet, or wiped.
     blank: std::cell::Cell<bool>,
-    /// Light glass or dark, where that isn't the theme's (the top bar's follows what's under it).
+    /// Light glass or dark, where that isn't the theme's (the top bar's follows what's under it, a
+    /// pop-up's what it opened over).
     light: std::cell::Cell<Option<bool>>,
 }
 
