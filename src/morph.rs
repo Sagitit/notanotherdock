@@ -536,6 +536,8 @@ impl Stage {
     /// contents shifted by it for a moment, and here it goes with every glide. (The mouse still
     /// gets through to the bar and the dock, see [`Stage::hit_test`].)
     fn clip(&self, hwnd: HWND, r: Option<RECT>) {
+        // (Its glass follows only that part of the screen, though, hanging or not.)
+        crate::liquid::shows(hwnd, r);
         let r = r.filter(|_| !self.hang);
         if self.clipped.get() == r {
             return;

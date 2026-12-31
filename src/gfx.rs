@@ -3798,7 +3798,7 @@ impl Rounded {
             // (Light over a pale backdrop, as its words are.)
             area.set_light(!crate::settings::popup_dark());
             // It may have moved or opened: bring its copy up to date.
-            crate::liquid::refresh();
+            crate::liquid::refresh_one(gfx.hwnd);
         }
         let lens_key = area.as_ref().map(|a| std::rc::Rc::as_ptr(a) as usize).unwrap_or(0);
         // The tint follows the dock's glass type, so a switch in Settings (dark to acrylic, say)
@@ -3963,7 +3963,7 @@ impl Shards {
         self.area = crate::liquid::area(&gfx.compositor, gfx.hwnd);
         if let Some(area) = &self.area {
             area.set_light(!crate::settings::popup_dark());
-            crate::liquid::refresh();
+            crate::liquid::refresh_one(gfx.hwnd);
         }
         let material = crate::material::of(crate::material::Part::of(gfx.hwnd), cfg);
         let look = (self.area.as_ref().map_or(0, |a| std::rc::Rc::as_ptr(a) as usize), material.bend.to_bits(), material.rim.to_bits(), s.to_bits(), crate::access::opaque(), !crate::settings::popup_dark());

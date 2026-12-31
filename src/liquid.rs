@@ -60,9 +60,36 @@ pub struct Area {
     /// Light glass or dark, where that isn't the theme's (the top bar's follows what's under it, a
     /// pop-up's what it opened over).
     light: std::cell::Cell<Option<bool>>,
+    /// The part of the window (its own pixels) that has something in it, where that's less than all
+    /// of it: only that is copied and watched. A pop-up's window can be as large as the screen.
+    shows: std::cell::Cell<Option<RECT>>,
+    /// Asked for while it was hidden, by something that concerned every piece of glass: drawn if
+    /// and when it shows.
+    owed: std::cell::Cell<bool>,
 }
 
 impl Area {
+    /// Its window on screen and the part of it that shows, both with the room round them that
+    /// the bend draws on.
+    fn rects(&self) -> Option<(RECT, RECT)> {
+        let mut wr = RECT::default();
+        unsafe { GetWindowRect(self.hwnd, &mut wr) }.ok()?;
+        let all = grown(wr, self.pad);
+        // (A mirrored window counts its pixels from the right.)
+        let w = wr.right - wr.left;
+        let turned = |r: RECT| if crate::gfx::is_mirrored(self.hwnd) { RECT { left: w - r.right, right: w - r.left, ..r } } else { r };
+        Some((all, self.shows.get().map_or(all, |r| shown_part(wr, turned(r), self.pad))))
+    }
+
+    fn visible(&self) -> bool {
+        unsafe { IsWindowVisible(self.hwnd) }.as_bool()
+    }
+
+    /// It's to be drawn: it asked to be, or it owes it and shows by now.
+    fn due(&self) -> bool {
+        self.wanted.get() || self.owed.get() && self.visible()
+    }
+
     /// Light glass (under dark words) or dark, whatever the theme is.
     pub fn set_light(&self, light: bool) {
         if self.light.replace(Some(light)) != Some(light) {
@@ -203,7 +230,7 @@ pub fn area(c: &Compositor, hwnd: HWND) -> Option<std::rc::Rc<Area>> {
         }
     }
     let pad = crate::slab::room(unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0);
-    let a = std::rc::Rc::new(Area { pad, hwnd, part: Part::of(hwnd), surface: std::cell::RefCell::new((surface, device)), visual, size: std::cell::Cell::new((1, 1)), wanted: std::cell::Cell::new(true), blank: std::cell::Cell::new(true), light: Default::default() });
+    let a = std::rc::Rc::new(Area { pad, hwnd, part: Part::of(hwnd), surface: std::cell::RefCell::new((surface, device)), visual, size: std::cell::Cell::new((1, 1)), wanted: std::cell::Cell::new(true), blank: std::cell::Cell::new(true), light: Default::default(), shows: Default::default(), owed: Default::default() });
     AREAS.with(|m| {
         let mut m = m.borrow_mut();
         m.retain(|k, _| unsafe { IsWindow(HWND(*k as *mut _)) }.as_bool());
@@ -234,17 +261,33 @@ pub fn nudge() {
     });
 }
 
-/// A pop-up moved, resized or opened: redraw the pop-ups' copies from the newest frame (the
-/// pop-ups are left out of the capture, so nothing else would tell the dock).
+/// Something that concerns every pop-up's glass changed: their copies are drawn again from the
+/// newest frame, those of hidden ones once they show.
 pub fn refresh() {
-    AREAS.with(|a| a.borrow().values().for_each(|a| a.wanted.set(true)));
-    FEEDS.with(|f| {
-        for h in f.borrow().iter().filter_map(|f| f.try_borrow().ok().map(|f| f.hwnd)) {
-            unsafe {
-                let _ = PostMessageW(HWND(h as *mut _), WM_APP_LIQUID, WPARAM(0), LPARAM(0));
-            }
+    AREAS.with(|a| a.borrow().values().for_each(|a| if a.visible() { a.wanted.set(true) } else { a.owed.set(true) }));
+    nudge();
+}
+
+/// The pop-up `hwnd` moved, was resized or is about to open: its copy is drawn again from the newest
+/// frame. (Pop-ups are left out of the capture, so nothing else would tell the dock.)
+pub fn refresh_one(hwnd: HWND) {
+    AREAS.with(|a| {
+        if let Some(a) = a.borrow().get(&(hwnd.0 as isize)) {
+            a.wanted.set(true);
         }
     });
+    nudge();
+}
+
+/// Only `part` of pop-up `hwnd` (window pixels; `None`: all of it) has something in it from now on.
+/// What comes in with it is drawn at once: it wasn't watched, so it can't be trusted.
+pub fn shows(hwnd: HWND, part: Option<RECT>) {
+    let Some(a) = AREAS.with(|a| a.borrow().get(&(hwnd.0 as isize)).cloned()) else { return };
+    let was = a.shows.replace(part);
+    let more = was.is_some_and(|was| part.is_none_or(|now| !holds(&was, &now)));
+    if more && a.visible() {
+        moved(hwnd);
+    }
 }
 
 /// Window `hwnd`, with glass on it, has been moved or sized: its copy of what's behind it is
@@ -762,11 +805,7 @@ impl Feed {
         let mut all: Vec<_> = dock_rects(HWND(self.hwnd as *mut _), self.s).and_then(|(_, shown)| part(self.hwnd, shown)).into_iter().collect();
         AREAS.with(|a| {
             let a = a.borrow();
-            all.extend(a.values().filter(|a| unsafe { IsWindowVisible(a.hwnd) }.as_bool()).filter_map(|a| {
-                let mut wr = RECT::default();
-                unsafe { GetWindowRect(a.hwnd, &mut wr) }.ok()?;
-                part(a.hwnd.0 as isize, wr)
-            }));
+            all.extend(a.values().filter(|a| a.visible()).filter_map(|a| part(a.hwnd.0 as isize, a.rects()?.1)));
         });
         all
     }
@@ -955,7 +994,7 @@ pub fn on_message(hwnd: HWND) {
     let changed = f.probe();
     let dock = f.hwnd;
     f.fresh |= f.ready() && changed.contains(&dock);
-    if !changed.is_empty() || AREAS.with(|a| a.borrow().values().any(|a| a.wanted.get())) {
+    if !changed.is_empty() || AREAS.with(|a| a.borrow().values().any(|a| a.due())) {
         let _ = draw_areas(&f, &changed);
     }
     let again = judge(&f, &feed);
@@ -1417,62 +1456,57 @@ fn draw_areas(f: &Feed, changed: &[isize]) -> Result<()> {
     // The other displays that are copied (a display with no dock on it isn't).
     let others: Vec<std::rc::Rc<std::cell::RefCell<Feed>>> = FEEDS.with(|all| all.borrow().clone());
     for a in areas {
-        unsafe {
-            let mut wr = RECT::default();
-            if GetWindowRect(a.hwnd, &mut wr).is_err() {
+        let Some((wr, shown)) = a.rects() else { continue };
+        // Drawn by a copy of a display it's on, or if none of them is, by any.
+        let copied = |m: &RECT| overlap(&wr, m);
+        if !copied(&f.monitor) && others.iter().any(|o| o.try_borrow().is_ok_and(|o| copied(&o.monitor) && o.ready())) {
+            continue;
+        }
+        if !a.due() && !changed.contains(&(a.hwnd.0 as isize)) {
+            continue;
+        }
+        a.wanted.set(false);
+        a.owed.set(false);
+        let size = ((wr.right - wr.left).max(1), (wr.bottom - wr.top).max(1));
+        if size != a.size.get() {
+            a.surface.borrow().0.Resize(SizeInt32 { Width: size.0, Height: size.1 })?;
+            a.visual.SetSize(windows::Foundation::Numerics::Vector2 { X: size.0 as f32, Y: size.1 as f32 })?;
+            a.size.set(size);
+            a.blank.set(true);
+        }
+        // (A surface's first draw must be all of it, and a window reaching off its display,
+        // as one at the screen's side does with the room round it, is drawn only in part.)
+        if a.blank.get() {
+            clear(&a.surface.borrow().0)?;
+        }
+        // Across two displays, each draws its own part. (On one, all of it: past the display's
+        // edge its last pixels go on.)
+        let displays = displays_under(wr);
+        for &m in &displays {
+            let on = if displays.len() == 1 { shown } else { RECT { left: shown.left.max(m.left), top: shown.top.max(m.top), right: shown.right.min(m.right), bottom: shown.bottom.min(m.bottom) } };
+            if on.right <= on.left || on.bottom <= on.top {
                 continue;
             }
-            // (With room round it: see `Area::pad`.)
-            wr = grown(wr, a.pad);
-            // Drawn by a copy of a display it's on, or if none of them is, by any.
-            let copied = |m: &RECT| overlap(&wr, m);
-            if !copied(&f.monitor) && others.iter().any(|o| o.try_borrow().is_ok_and(|o| copied(&o.monitor) && o.ready())) {
-                continue;
-            }
-            if !a.wanted.replace(false) && !changed.contains(&(a.hwnd.0 as isize)) {
-                continue;
-            }
-            let size = ((wr.right - wr.left).max(1), (wr.bottom - wr.top).max(1));
-            if size != a.size.get() {
-                a.surface.borrow().0.Resize(SizeInt32 { Width: size.0, Height: size.1 })?;
-                a.visual.SetSize(windows::Foundation::Numerics::Vector2 { X: size.0 as f32, Y: size.1 as f32 })?;
-                a.size.set(size);
-                a.blank.set(true);
-            }
-            // (A surface's first draw must be all of it, and a window reaching off its display,
-            // as one at the screen's side does with the room round it, is drawn only in part.)
-            if a.blank.get() {
-                clear(&a.surface.borrow().0)?;
-            }
-            // Across two displays, each draws its own part. (On one, all of it: past the display's
-            // edge its last pixels go on.)
-            let displays = displays_under(wr);
-            for &m in &displays {
-                let on = if displays.len() == 1 { wr } else { RECT { left: wr.left.max(m.left), top: wr.top.max(m.top), right: wr.right.min(m.right), bottom: wr.bottom.min(m.bottom) } };
-                if on.right <= on.left || on.bottom <= on.top {
-                    continue;
-                }
-                let part = RECT { left: on.left - wr.left, top: on.top - wr.top, right: on.right - wr.left, bottom: on.bottom - wr.top };
-                let (at, size) = (POINT { x: on.left - m.left, y: on.top - m.top }, (on.right - on.left, on.bottom - on.top));
-                let part = (part.right - part.left < wr.right - wr.left || part.bottom - part.top < wr.bottom - wr.top).then_some(part);
-                let flip = crate::gfx::is_mirrored(a.hwnd).then_some(wr.right - wr.left);
-                if m == f.monitor {
-                    paint(f, (a.part, Some(a.light.get())), None, &a.surface.borrow().0, part.as_ref(), at, size, flip)?;
-                    a.blank.set(false);
-                } else if let Some(other) = others.iter().filter_map(|o| o.try_borrow().ok()).find(|o| o.monitor == m && o.ready()) {
-                    paint(&other, (a.part, Some(a.light.get())), None, &a.surface.borrow().0, part.as_ref(), at, size, flip)?;
+            let part = RECT { left: on.left - wr.left, top: on.top - wr.top, right: on.right - wr.left, bottom: on.bottom - wr.top };
+            let (at, size) = (POINT { x: on.left - m.left, y: on.top - m.top }, (on.right - on.left, on.bottom - on.top));
+            let part = (part.right - part.left < wr.right - wr.left || part.bottom - part.top < wr.bottom - wr.top).then_some(part);
+            let flip = crate::gfx::is_mirrored(a.hwnd).then_some(wr.right - wr.left);
+            if m == f.monitor {
+                paint(f, (a.part, Some(a.light.get())), None, &a.surface.borrow().0, part.as_ref(), at, size, flip)?;
+                a.blank.set(false);
+            } else if let Some(other) = others.iter().filter_map(|o| o.try_borrow().ok()).find(|o| o.monitor == m && o.ready()) {
+                paint(&other, (a.part, Some(a.light.get())), None, &a.surface.borrow().0, part.as_ref(), at, size, flip)?;
+                a.blank.set(false);
+            } else {
+                // No copy of that display: its wallpaper.
+                let wall = OTHER_WALLS.with(|w| w.borrow_mut().entry((m.left, m.top, m.right, m.bottom)).or_insert_with(|| std::rc::Rc::new(Wall::new(m, f.hwnd))).clone());
+                if wall.read.get().is_some() {
+                    // (If it couldn't be read, this display's copy stands in.)
+                    let _ = paint(f, (a.part, Some(a.light.get())), Some(&wall), &a.surface.borrow().0, part.as_ref(), at, size, flip);
                     a.blank.set(false);
                 } else {
-                    // No copy of that display: its wallpaper.
-                    let wall = OTHER_WALLS.with(|w| w.borrow_mut().entry((m.left, m.top, m.right, m.bottom)).or_insert_with(|| std::rc::Rc::new(Wall::new(m, f.hwnd))).clone());
-                    if wall.read.get().is_some() {
-                        // (If it couldn't be read, this display's copy stands in.)
-                        let _ = paint(f, (a.part, Some(a.light.get())), Some(&wall), &a.surface.borrow().0, part.as_ref(), at, size, flip);
-                        a.blank.set(false);
-                    } else {
-                        // Drawn again once it's read.
-                        a.wanted.set(true);
-                    }
+                    // Drawn again once it's read.
+                    a.wanted.set(true);
                 }
             }
         }
