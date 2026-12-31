@@ -2282,7 +2282,7 @@ impl Menu {
         if let (Some(was), Some(now)) = (weather_in(&before), weather_in(&self.entries))
             && was.0 != now.0
         {
-            crate::cards::tween_details(was.1);
+            crate::cards::tween_details(was.0, was.2);
             self.morphing = crate::cards::details_moving();
         }
         self.layout();

@@ -507,30 +507,48 @@ impl Sheet<'_> {
     }
 
     /// A part of the weather that shows more when clicked.
-    fn pick(&mut self, part: usize, what: &str, area: D2D_RECT_F) {
+    fn pick(&mut self, w: &Weather, part: usize, what: &str, area: D2D_RECT_F) {
         self.spot_of(PICK + part, what, true, area);
+        // The clicked one stays lit (the shape the mouse lights), sliding over from the last.
+        if w.picked == part && w.shown().is_some()
+        {
+            let (lit, ink, come) = (slid_light(area), self.ink(), w.shown_now().1);
+            // (A failure here shows again in what's drawn next.)
+            let _ = self.fill(lit, 4.0, ink, 0.10 * come);
+        }
     }
 
     /// The clicked part's details, on a card from `y`. Returns where it ends.
     fn weather_more(&mut self, w: &Weather, l: f32, y: f32, r: f32) -> Result<f32> {
-        let (tall, come) = w.shown_now();
+        let tall = w.shown_now().0;
         if tall <= 0.0 {
             return Ok(y);
         }
         // (The gap above comes in with it.)
         let top = y + 4.0 * (tall / 30.0).min(1.0);
-        let Some((name, more)) = w.shown() else { return Ok(top + tall) };
+        if w.shown().is_none() {
+            return Ok(top + tall);
+        }
         self.card(rect(l, top, r, top + tall))?;
         let ink = self.ink();
-        if tall >= 26.0 {
-            self.text(name, rect(l + 12.0, top + 6.0, r - 12.0, top + 26.0), 13.0, 600, -1, ink, 0.96 * come)?;
-        }
         let half = (r - l - 24.0) / 2.0;
-        for (i, (label, value)) in more.iter().enumerate() {
+        for (line, word, a) in w.lines() {
+            let (i, value) = match line {
+                Line::Name => {
+                    if tall >= 26.0 {
+                        self.text(word, rect(l + 12.0, top + 6.0, r - 12.0, top + 26.0), 13.0, 600, -1, ink, 0.96 * a)?;
+                    }
+                    continue;
+                }
+                Line::Label(i) => (i, false),
+                Line::Value(i) => (i, true),
+            };
             let (x, at) = (l + 12.0 + (i % 2) as f32 * half, top + 28.0 + (i / 2) as f32 * 36.0);
-            if at + 33.0 <= top + tall + 4.0 {
-                self.text(label, rect(x, at, x + half - 4.0, at + 16.0), 11.0, 400, -1, ink, 0.62 * come)?;
-                self.text(value, rect(x, at + 15.0, x + half - 4.0, at + 33.0), 13.0, 600, -1, ink, 0.96 * come)?;
+            if at + 33.0 > top + tall + 4.0 {
+            } else if value {
+                self.text(word, rect(x, at + 15.0, x + half - 4.0, at + 33.0), 13.0, 600, -1, ink, 0.96 * a)?;
+            } else {
+                self.text(word, rect(x, at, x + half - 4.0, at + 16.0), 11.0, 400, -1, ink, 0.62 * a)?;
             }
         }
         Ok(top + tall)
@@ -873,7 +891,7 @@ impl Panel {
                 let x = l + 72.0 + w.temp.chars().map(|c| if c.is_ascii_digit() { 22.0 } else { 15.0 }).sum::<f32>();
                 s.body(&w.word, rect(x, y + 11.0, r, y + 30.0), 14.0, 600, -1)?;
                 s.quiet(&high_low(w), rect(x, y + 30.0, r, y + 48.0), 12.0, -1)?;
-                s.pick(PICK_NOW, &w.temp, rect(l, y, r, y + 62.0));
+                s.pick(w, PICK_NOW, &w.temp, rect(l, y, r, y + 62.0));
                 y += 70.0;
                 if !w.hours.is_empty() {
                     let card = rect(l, y, r, y + 90.0);
@@ -884,12 +902,12 @@ impl Panel {
                         s.quiet(&h.name, rect(x, y + 9.0, x + cell, y + 26.0), 12.0, 0)?;
                         s.sign(h.code, h.day, x + cell / 2.0, y + 45.0, 26.0)?;
                         s.body(&crate::widgets::weather::degrees(h.high), rect(x + 3.0, y + 63.0, x + cell, y + 81.0), 14.0, 600, 0)?;
-                        s.pick(PICK_HOUR + i, &h.name, rect(x, y + 4.0, x + cell, y + 86.0));
+                        s.pick(w, PICK_HOUR + i, &h.name, rect(x, y + 4.0, x + cell, y + 86.0));
                     }
                     y += 98.0;
                 }
                 for (i, d) in w.days.iter().enumerate() {
-                    s.pick(PICK_DAY + i, &d.name, rect(l - 6.0, y, r + 6.0, y + 28.0));
+                    s.pick(w, PICK_DAY + i, &d.name, rect(l - 6.0, y, r + 6.0, y + 28.0));
                     s.body(&d.name, rect(l, y, l + 140.0, y + 28.0), 14.0, 400, -1)?;
                     s.sign(d.code, true, r - 100.0, y + 14.0, 24.0)?;
                     s.body(&crate::widgets::weather::degrees(d.high), rect(r - 80.0, y, r - 44.0, y + 28.0), 14.0, 600, 1)?;
@@ -1069,11 +1087,11 @@ impl Panel {
                         s.text(&h.name, rect(x, y + 206.0, x + cell, y + 223.0), 12.0, 400, 0, WHITE, 0.9 * a)?;
                     }
                 }
-                s.pick(PICK_NOW, &w.temp, rect(l, hero.top, r, hero.top + 92.0));
+                s.pick(w, PICK_NOW, &w.temp, rect(l, hero.top, r, hero.top + 92.0));
                 let cell = (r - l) / w.hours.len().max(1) as f32;
                 for (i, h) in w.hours.iter().enumerate() {
                     let x = l + i as f32 * cell;
-                    s.pick(PICK_HOUR + i, &h.name, rect(x, hero.top + 156.0, x + cell, hero.bottom));
+                    s.pick(w, PICK_HOUR + i, &h.name, rect(x, hero.top + 156.0, x + cell, hero.bottom));
                 }
                 y = hero.bottom + 4.0;
                 if !w.days.is_empty() {
@@ -1094,7 +1112,7 @@ impl Panel {
                         let (y1, y0) = (mix(b, t, mix(from, to, s.grown)), mix(b, t, from));
                         s.shade(rect(mid - 3.0, y1.min(y0 - 6.0).max(t), mid + 3.0, y0.max(t + 6.0)), 3.0, warmth(to), warmth(from), false)?;
                         s.quiet(&crate::widgets::weather::degrees(d.low), rect(x + 3.0, y + 150.0, x + cell, y + 168.0), 12.0, 0)?;
-                        s.pick(PICK_DAY + i, &d.name, rect(x, card.top, x + cell, card.bottom));
+                        s.pick(w, PICK_DAY + i, &d.name, rect(x, card.top, x + cell, card.bottom));
                     }
                     y = card.bottom + 4.0;
                 }
@@ -1301,7 +1319,7 @@ impl Panel {
                     let line = next_change(w.code, &w.hours).map_or(w.city.clone(), |n| format!("{}, {}", w.city, n.to_lowercase().replace(" am", " AM").replace(" pm", " PM")));
                     s.text(&line, rect(r.left + 8.0, r.bottom - 30.0, r.right - 8.0, r.bottom - 10.0), 14.0, 600, -1, WHITE, 1.0)
                 })?;
-                s.pick(PICK_NOW, &w.temp, r);
+                s.pick(w, PICK_NOW, &w.temp, r);
                 row = 2.0;
                 let mut i = 1;
                 let hours: Vec<_> = w.hours.iter().skip(1).take(4).map(|h| (h, crate::widgets::weather::degrees(h.high), darker(BLUE, 0.8), h.day)).collect();
@@ -1317,7 +1335,7 @@ impl Panel {
                         })?;
                         // (The first hour and day are on the large tile.)
                         let pick = if BLUE == *colour { PICK_DAY } else { PICK_HOUR } + 1 + c;
-                        s.pick(pick, &a.name, r);
+                        s.pick(w, pick, &a.name, r);
                         i += 1;
                     }
                     if !group.is_empty() {
