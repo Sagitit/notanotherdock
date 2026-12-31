@@ -1710,7 +1710,11 @@ impl Menu {
                         } else {
                             bounds
                         };
-                        let round = if self.soft { SOFT_RADIUS - pad } else { 4.0 } * s;
+                        let round = match e {
+                            Entry::Spot(p) if p.on_card => crate::cards::PART_ROUND,
+                            _ if self.soft => SOFT_RADIUS - pad,
+                            _ => 4.0,
+                        } * s;
                         let hl = D2D1_ROUNDED_RECT { rect: bounds, radiusX: round, radiusY: round };
                         if bold {
                             ctx.FillRoundedRectangle(&hl, &tinted(accent, lit)?);
