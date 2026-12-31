@@ -1,0 +1,30 @@
+# TEMPORARY: films the top bar over maximized windows. Taken out before this branch is handed over.
+name: Film match
+on:
+  push:
+    branches: [claude/project-thread-orhdqv]
+permissions:
+  contents: read
+env:
+  RUST_TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
+jobs:
+  film:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env: { CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: { persist-credentials: false }
+      - name: Test
+        run: |
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
+          cargo "+$env:RUST_TOOLCHAIN" test --locked --target-dir D:\t
+      - name: Film
+        if: always()
+        run: |
+          mkdir D:\run -Force | Out-Null
+          cargo "+$env:RUST_TOOLCHAIN" build --release --target-dir D:\t
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          copy D:\t\release\not-another-dock.exe D:\run\dockhunt.exe
+          python -m pip -q install pillow numpy psutil
+          python .film\match.py D:\run\dockhunt.exe new
