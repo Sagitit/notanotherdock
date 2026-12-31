@@ -1,7 +1,11 @@
 # TEMPORARY: the top bar over maximized windows.
 import ctypes as C, base64, io, json, os, subprocess, sys, time, traceback
 from PIL import Image, ImageDraw, ImageGrab
-import numpy as np, psutil
+import numpy as np, psutil, faulthandler
+sys.stdout.reconfigure(line_buffering=True)
+def step(*a): print("STEP", time.strftime("%H:%M:%S"), *a, flush=True)
+# Whatever hangs is named, and the run still ends with its log.
+faulthandler.dump_traceback_later(360, exit=True, file=sys.stdout)
 u = C.WinDLL("user32"); H = C.c_void_p; u.SetProcessDpiAwarenessContext(H(-4)); dwm = C.WinDLL("dwmapi")
 class DM(C.Structure):
     _fields_ = [("name", C.c_wchar * 32), ("v", C.c_ushort * 4), ("fields", C.c_uint), ("u", C.c_int * 4), ("c", C.c_short * 5), ("form", C.c_wchar * 32), ("lp", C.c_ushort), ("bpp", C.c_uint), ("w", C.c_uint), ("h", C.c_uint), ("rest", C.c_uint * 10)]
@@ -28,7 +32,7 @@ def config(**more): json.dump({**base, **more}, open(cfgd + r"\config.json", "w"
 config(); theme("dark")
 open(cfgd + r"\run-without-installing.txt", "w").write(os.path.abspath(exe)); open(cfgd + r"\setup-done", "w").write("1")
 def put(name, im, q=92):
-    b = io.BytesIO(); im.convert("RGB").save(b, "JPEG", quality=q, subsampling=0); s = base64.b64encode(b.getvalue()).decode()
+    step("put", name); b = io.BytesIO(); im.convert("RGB").save(b, "JPEG", quality=q, subsampling=0); s = base64.b64encode(b.getvalue()).decode()
     for i in range(0, len(s), 4000): print("ZPIC", f"{ver}-{name}", i // 4000, s[i:i + 4000], flush=True)
 def top(): return ImageGrab.grab((0, 0, 1920, 130))
 def film(name, act, secs=1.2):
@@ -60,7 +64,7 @@ def own(kind):
     st = u.GetWindowLongW(H(h), -16); u.SetWindowLongW(H(h), -16, (st & ~0x00C00000 & ~0x00040000) | 0x00020000 | 0x00010000)
     u.SetWindowPos(H(h), None, 0, 0, 0, 0, 0x27); return w, h
 def pump(secs):
-    t = time.time()
+    step("pump", sys._getframe(1).f_lineno); t = time.time()
     while time.time() - t < secs: root.update(); time.sleep(.01)
 def front(h):
     u.keybd_event(18, 0, 0, 0); u.SetForegroundWindow(H(h)); u.keybd_event(18, 0, 2, 0)
