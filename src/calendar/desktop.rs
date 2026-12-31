@@ -367,8 +367,7 @@ fn pane_at(pen: &Pen, glass: Option<(&ID2D1BitmapBrush1, RECT, POINT)>, (w, h): 
         _ => 1.0,
     };
     pen.fill(r, round, &pen.brush(shade, opacity)?.cast()?);
-    let line = 0.5 / pen.s;
-    let edge = D2D1_ROUNDED_RECT { rect: pen.px(D2D_RECT_F { left: line, top: line, right: w - line, bottom: h - line }), radiusX: round * pen.s, radiusY: round * pen.s };
+    let edge = crate::gfx::ring(pen.px(D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h }), round * pen.s, 1.0);
     let colour = if pen.dark { ((1.0, 1.0, 1.0), 0.10) } else { ((0.0, 0.0, 0.0), 0.10) };
     unsafe { pen.ctx.DrawRoundedRectangle(&edge, &pen.brush(colour.0, colour.1)?, 1.0, None) };
     Ok(())
@@ -1911,7 +1910,7 @@ fn areas(d: &mut Desk, at: (i32, i32)) {
                     let r = D2D_RECT_F { left: 0.0, top: 0.0, right: w as f32 / pen.s, bottom: h as f32 / pen.s };
                     let round = if Style::of(&d.cfg).look.is_some() { crate::cards::win::desk::CORNER } else { ROUND };
                     pen.fill(r, round, &pen.brush((1.0, 1.0, 1.0), 0.18)?.cast()?);
-                    let edge = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: 1.0, top: 1.0, right: w as f32 - 1.0, bottom: h as f32 - 1.0 }, radiusX: round * pen.s, radiusY: round * pen.s };
+                    let edge = crate::gfx::ring(pen.px(r), round * pen.s, 2.0 * pen.s);
                     unsafe { pen.ctx.DrawRoundedRectangle(&edge, &pen.brush((1.0, 1.0, 1.0), 0.8)?, 2.0 * pen.s, None) };
                     Ok(())
                 };
@@ -1951,7 +1950,7 @@ fn draw_areas(pen: &Pen, cfg: &Config, kind: Kind, over: Zone, (w, h): (f32, f32
         if on {
             pen.fill(r, 16.0, &pen.brush(blue, 0.18)?.cast()?);
         }
-        let edge = D2D1_ROUNDED_RECT { rect: pen.px(r), radiusX: 16.0 * pen.s, radiusY: 16.0 * pen.s };
+        let edge = crate::gfx::ring(pen.px(r), 16.0 * pen.s, 2.0 * pen.s);
         unsafe { pen.ctx.DrawRoundedRectangle(&edge, &pen.brush(if on { blue } else { (1.0, 1.0, 1.0) }, if on { 1.0 } else { 0.45 })?, 2.0 * pen.s, None) };
         Ok(())
     };

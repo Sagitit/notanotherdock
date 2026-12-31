@@ -183,19 +183,14 @@ impl Quick {
     }
 
     fn a11y_move(&mut self, item: Item, dx: i32, dy: i32) {
-        if !self.soft && self.resizing.is_some() {
+        if self.resizing.is_some() || self.drag.is_some() {
             return;
         }
         if self.soft {
             let Some((_, col, row)) = self.places().into_iter().find(|x| x.0 == item) else { return };
-            let (col, row) = ((col as i32 + dx).max(0) as usize, (row as i32 + dy).max(0) as usize);
-            // As a corner being pulled holds it in place: the others make room.
-            self.resizing = Some(Resize { item, col, row, grab: (0.0, 0.0), at: (0.0, 0.0), pull: (0.0, 0.0), start: D2D_RECT_F::default(), rows: self.soft_rows() });
-            let places = self.places();
-            self.move_tiles(|q| {
-                q.resizing = None;
-                q.settle(places);
-            });
+            let to = ((col as i32 + dx).max(0) as usize, (row as i32 + dy).max(0) as usize);
+            // As when it's carried there: the others make room.
+            self.move_tiles(|q| q.move_now(item, to));
         } else {
             // Among the ones on screen: hidden ones keep their turn.
             let shown: Vec<Item> = self.visible_tiles().map(|(_, t)| Item::Tile(t)).collect();
@@ -210,7 +205,7 @@ impl Quick {
 
     fn a11y_resize(&mut self, item: Item, by: i32) {
         let (r, now) = self.button(item);
-        if r.right <= r.left || (!self.soft && (self.resizing.is_some() || self.drag.is_some())) {
+        if r.right <= r.left || self.resizing.is_some() || self.drag.is_some() {
             return;
         }
         let sizes = item.sizes();

@@ -22,6 +22,13 @@ fn grid(items: &[(Item, Size)], pin: Option<(usize, usize, usize)>) -> Vec<(Item
     soft::pack_columns::<3>(&sizes, &[], pin).into_iter().zip(items).map(|(p, &(item, size))| (item, cell(p, size), size)).collect()
 }
 
+/// `items` in the order they read while `pin` is held.
+fn as_read(items: &[(Item, Size)], pin: (usize, usize, usize)) -> Vec<(Item, Size)> {
+    let mut all = grid(items, Some(pin));
+    all.sort_by_key(|x| (position(x.1).1, position(x.1).0));
+    all.into_iter().map(|x| (x.0, x.2)).collect()
+}
+
 /// Windows mirrors both the surface and mouse messages. Only screen coordinates need turning.
 pub(super) fn screen_x(panel: RECT, x: f32, rtl: bool) -> f32 {
     if rtl { panel.right as f32 - x } else { panel.left as f32 + x }
@@ -47,10 +54,6 @@ pub(super) fn carry_size(scale: f32) -> SizeInt32 {
 }
 
 impl Resize {
-    pub(super) fn fits(self, rows: f32) -> bool {
-        rows <= self.rows
-    }
-
     fn extent(self) -> (f32, f32) {
         let (w, h) = dimensions(self.start);
         (w + self.pull.0, h + self.pull.1)
@@ -98,6 +101,15 @@ impl Quick {
         grid(&items, pin)
     }
 
+    /// The tiles as they read with the held one still where it is, now `size`: in that order it
+    /// stays there once it's let go of, where it would have hopped to the next row.
+    pub(super) fn order_around(&self, held: Resize, size: Size) -> Vec<Tile> {
+        let mut items: Vec<_> = self.visible_tiles().map(|(_, t)| (Item::Tile(t), self.win_sizes.get(t))).collect();
+        let Some(i) = items.iter().position(|x| x.0 == held.item) else { return self.visible_tiles().map(|x| x.1).collect() };
+        items[i].1 = size;
+        as_read(&items, (i, held.col, held.row)).into_iter().filter_map(|x| if let Item::Tile(t) = x.0 { Some(t) } else { None }).collect()
+    }
+
     /// A wide button may not fit where a small one was. Compare the places it
     /// can actually land, so reflow never sends it back under a stationary mouse.
     pub(super) fn drop_index(&self, shown: &[Tile], from: usize, r: D2D_RECT_F) -> usize {
@@ -137,7 +149,7 @@ impl Quick {
 
     pub(super) fn set_size(&mut self, item: Item, size: Size) {
         if self.soft {
-            self.arranged.set(item, size);
+            self.resize_now(item, size);
         } else if let Item::Tile(tile) = item {
             self.win_sizes.set(tile, size);
             self.settling = true;
@@ -196,16 +208,14 @@ mod tests {
 
     #[test]
     fn a_held_corner_never_moves_the_panel_or_the_slider() {
-        let mut grip = held((STEP, PITCH));
-        grip.rows = 2.0;
         for soft in [false, true] {
-            let panel = |held, rows| {
-                let h = grid_end(soft, held, || rows) + ADD_H + PITCH + SLIDER_H + FOOT_H;
+            let panel = |kept: Option<f32>, rows| {
+                let h = grid_end(soft, kept.unwrap_or(rows)) + ADD_H + PITCH + SLIDER_H + FOOT_H;
                 above_dock(10, 900, 360, h as i32)
             };
-            let before = panel(None, grip.rows);
+            let before = panel(None, 2.0);
             for rows in [1.0, 3.0] {
-                assert_eq!(panel(Some(grip), rows), before);
+                assert_eq!(panel(Some(2.0), rows), before);
                 let after = panel(None, rows);
                 assert_ne!(after.top, before.top);
                 assert_eq!(after.bottom, before.bottom);
@@ -214,18 +224,20 @@ mod tests {
     }
 
     #[test]
-    fn neighbours_move_only_if_they_fit_the_original_rows() {
+    fn neighbours_make_room_and_what_is_covered_fades() {
         let mut items = [(Item::Tile(Tile::Wifi), Small), (Item::Tile(Tile::Mute), Small), (Item::Tile(Tile::Cast), Small)];
         let mut grip = held((STEP, 0.0));
         grip.col = 0;
         grip.start = cell((0, 0), Small);
-        grip.rows = rows(&grid(&items, None));
         let pin = Some((0, 0, 0));
         items[0].1 = Medium;
         let roomy = grid(&items[..2], pin);
-        assert!(grip.fits(rows(&roomy)));
         assert_eq!(position(roomy[1].1), (2, 0));
-        assert!(!grip.fits(rows(&grid(&items, pin))));
+        // A full row: the last one goes to a new row, and comes back.
+        let full = grid(&items, pin);
+        assert_eq!((position(full[1].1), position(full[2].1), rows(&full)), ((2, 0), (0, 1), 2.0));
+        items[0].1 = Small;
+        assert_eq!(rows(&grid(&items, pin)), 1.0);
         let neighbour = cell((1, 0), Small);
         let opacity = |pull| {
             let over = Resize { pull: (pull, 0.0), ..grip };
@@ -236,8 +248,22 @@ mod tests {
         assert!(partial > 0.0 && partial < 1.0);
         assert_eq!(opacity(STEP), 0.0);
         assert_eq!(uncovered(Some((grip.item, grip.win_rect())), Some(grip.item), grip.start), 1.0);
-        items[0].1 = Large;
-        assert!(!grip.fits(rows(&grid(&items[..1], pin))));
+    }
+
+    #[test]
+    fn a_resized_button_stays_where_it_was_let_go_of() {
+        let items: Vec<_> = crate::tiles::ALL.iter().take(7).map(|&t| (Item::Tile(t), Small)).collect();
+        for i in 0..items.len() {
+            for size in [Medium, Large] {
+                let mut items = items.clone();
+                items[i].1 = size;
+                let pin = (i, i % 3, i / 3);
+                let shown = grid(&items, Some(pin));
+                for (item, r, _) in grid(&as_read(&items, pin), None) {
+                    assert_eq!(shown.iter().find(|x| x.0 == item).map(|x| x.1), Some(r), "{i} {size:?}");
+                }
+            }
+        }
     }
 
     #[test]

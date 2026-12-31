@@ -1784,7 +1784,7 @@ impl Menu {
                                         ctx.FillRoundedRectangle(&knob, &tinted(D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, 0.5 + 0.5 * a)?);
                                     } else if *enabled {
                                         if t < 1.0 {
-                                            ctx.DrawRoundedRectangle(&pill, &brush(alpha * 0.7 * (1.0 - t))?, 1.0 * s, None);
+                                            ctx.DrawRoundedRectangle(&crate::gfx::ring(pill.rect, pill.radiusX, s), &brush(alpha * 0.7 * (1.0 - t))?, 1.0 * s, None);
                                             ctx.FillRoundedRectangle(&knob, &brush(alpha * 0.8 * (1.0 - t))?);
                                         }
                                         if t > 0.0 {
@@ -1795,7 +1795,7 @@ impl Menu {
                                         ctx.FillRoundedRectangle(&pill, &brush(0.25)?);
                                         ctx.FillRoundedRectangle(&knob, &brush(0.5)?);
                                     } else {
-                                        ctx.DrawRoundedRectangle(&pill, &brush(alpha * 0.7)?, 1.0 * s, None);
+                                        ctx.DrawRoundedRectangle(&crate::gfx::ring(pill.rect, pill.radiusX, s), &brush(alpha * 0.7)?, 1.0 * s, None);
                                         ctx.FillRoundedRectangle(&knob, &brush(alpha * 0.8)?);
                                     }
                                 }
@@ -1959,7 +1959,7 @@ impl Menu {
                             let boxr = D2D_RECT_F { left: bl * s, top: bt * s, right: br * s, bottom: bb * s };
                             let rr = D2D1_ROUNDED_RECT { rect: boxr, radiusX: 4.0 * s, radiusY: 4.0 * s };
                             ctx.FillRoundedRectangle(&rr, &brush(if typing.is_some() { 0.10 } else { 0.06 })?);
-                            ctx.DrawRoundedRectangle(&rr, &brush(0.14)?, 1.0 * s, None);
+                            ctx.DrawRoundedRectangle(&crate::gfx::ring(boxr, 4.0 * s, s), &brush(0.14)?, 1.0 * s, None);
                             if typing.is_some() {
                                 let line = D2D_RECT_F { left: boxr.left + 2.0 * s, top: boxr.bottom - 2.0 * s, right: boxr.right - 2.0 * s, bottom: boxr.bottom };
                                 ctx.FillRectangle(&line, &tinted(accent, 1.0)?);

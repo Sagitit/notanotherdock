@@ -1,36 +1,28 @@
 //! The light on the edge of liquid glass, drawn once as a small picture that stretches to any
 //! piece (a nine-grid): how much light each spot gets follows the way the edge faces there, as on
-//! a thick slab lit from the top left, with an answer from the bottom right; in between the line
-//! all but goes, and a soft shade lies just inside.
+//! a thick slab lit from above, with an answer from below; at the sides the line is thin and faint.
 //!
-//! - a crisp bright line just inside the edge;
-//! - a soft glow further in, where the edge is lit;
-//! - a faint dark hairline right at the edge, which keeps the shape clear over pale backgrounds.
+//! - a crisp bright line at the edge where it's lit;
+//! - a thin dark line at the sides, which keeps the shape clear there;
+//! - a soft glow further in (`sheen`).
 
 use crate::gfx::Gfx;
 use crate::slab::Part;
-use windows::UI::Composition::{CompositionNineGridBrush, CompositionStretch, ContainerVisual, SpriteVisual, VisualCollection};
+use windows::UI::Composition::{CompositionBrush, CompositionNineGridBrush, CompositionStretch, ContainerVisual, SpriteVisual, VisualCollection};
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::core::*;
 
-/// Towards the light (screen coordinates: y grows downwards).
-const LIGHT: (f32, f32) = (-std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2);
-/// What an edge facing away from both lights still catches.
-const SPLAY: f32 = 0.08;
-/// How strong the far side's answer is, against the lit side's.
-const BACK: f32 = 0.7;
-/// The soft glow just inside the lit edge, at its brightest.
-const GLOW: f32 = 0.22;
-/// The dark hairline at the very edge.
-const HAIR: f32 = 0.08;
-/// The soft shade just inside the edge where no light falls on it.
-const HOLLOW: f32 = 0.07;
+/// What an edge facing sideways still catches.
+const SPLAY: f32 = 0.3;
+/// How strong the answer from below is, against the light from above.
+const BACK: f32 = 0.85;
+/// The dark line at the sides.
+const HAIR: f32 = 0.25;
 
-/// The light an edge facing `(x, y)` (a unit vector out of the glass) catches, `SPLAY` to 1.
-fn facing(x: f32, y: f32) -> f32 {
-    let f = x * LIGHT.0 + y * LIGHT.1;
-    let strength = if f > 0.0 { 1.0 - SPLAY } else { BACK };
-    SPLAY + strength * (f * f * f).abs()
+/// The light an edge catches whose way out of the glass goes down by `y` (of a unit vector;
+/// negative: up), `SPLAY` to 1.
+fn facing(y: f32) -> f32 {
+    SPLAY + (if y < 0.0 { 1.0 } else { BACK } - SPLAY) * y * y
 }
 
 /// The picture for corners `radius` round at display scale `s`, lit as brightly as `rim` (0 to 1):
@@ -43,37 +35,19 @@ fn pixels(radius: f32, s: f32, rim: f32) -> (Vec<u8>, u32, f32) {
     let hair = (0.75 * s).max(1.0);
     // (Never so wide that it reaches the middle of a sharp-cornered piece.)
     let line = (1.25 * s).min(k - hair - 0.5).max(0.5);
-    // (Never far enough in to reach the middle, which is stretched over the whole piece.)
-    let sigma = (2.5 * s).min(k / 3.0).max(0.5);
     let cover = |d: f32| (0.5 - d).clamp(0.0, 1.0);
     let mut out = vec![0u8; (side * side * 4) as usize];
     for (i, px) in out.chunks_exact_mut(4).enumerate() {
         let x = (i as u32 % side) as f32 + 0.5 - half;
         let y = (i as u32 / side) as f32 + 0.5 - half;
-        // How far outside the rounded square (negative: inside), and which way is out.
-        let (qx, qy) = (x.abs() - (half - r), y.abs() - (half - r));
-        let (d, nx, ny) = if qx > 0.0 && qy > 0.0 {
-            let l = (qx * qx + qy * qy).sqrt();
-            (l - r, qx / l, qy / l)
-        } else if qx > qy {
-            (qx - r, 1.0, 0.0)
-        } else {
-            (qy - r, 0.0, 1.0)
-        };
+        let (d, _, ny) = outside(x, y, half, r);
         let inside = cover(d);
         if inside <= 0.0 {
             continue;
         }
-        let lit = facing(nx * x.signum(), ny * y.signum());
-        // The line sits just inside the hairline.
-        let on_line = cover(d + hair) - cover(d + hair + line);
-        let deep = (-d - hair - line).max(0.0);
-        // (None past the inset: the middle stays clear.)
-        let glow = if -d >= hair + line && -d <= k { GLOW * (-(deep * deep) / (2.0 * sigma * sigma)).exp() } else { 0.0 };
-        let white = (rim * lit * (1.75 * on_line.max(0.0) + glow)).clamp(0.0, 1.0);
-        let dark = HAIR * (inside - cover(d + hair)).max(0.0) * (1.0 - 0.6 * lit) * rim.min(0.65) / 0.65;
-        let hollow = if -d >= hair && -d <= k { HOLLOW * (1.0 - lit) * (-(d * d) / (2.0 * sigma * sigma * 2.0)).exp() * rim.min(0.65) / 0.65 } else { 0.0 };
-        let dark = dark + hollow * (1.0 - dark);
+        let lit = facing(ny);
+        let white = (rim * lit * (inside - cover(d + line)).max(0.0)).clamp(0.0, 1.0);
+        let dark = HAIR * (inside - cover(d + hair)).max(0.0) * (1.0 - lit) * rim.min(0.6) / 0.6;
         let alpha = white + dark * (1.0 - white);
         let byte = |v: f32| (v * 255.0).round() as u8;
         px.copy_from_slice(&[byte(white), byte(white), byte(white), byte(alpha)]);
@@ -114,12 +88,12 @@ pub fn lit_edge(gfx: &Gfx, on: &VisualCollection, r: f32, s: f32, rim: f32, each
 }
 
 /// How strong the glow of `sheen` is, and how far in it reaches (px at 100%).
-const SHEEN: f32 = 0.25;
-const SHEEN_IN: f32 = 4.0;
-/// The shadow under a loose piece of glass: how strong, how far it reaches and falls.
-const SHADOW: f32 = 0.13;
-const SHADOW_ROOM: f32 = 14.0;
-const SHADOW_DROP: f32 = 3.0;
+const SHEEN: f32 = 0.3;
+const SHEEN_IN: f32 = 3.0;
+/// The shadow under a loose piece of glass, hardly there: how strong, how far it reaches and falls.
+const SHADOW: f32 = 0.05;
+const SHADOW_ROOM: f32 = 10.0;
+const SHADOW_DROP: f32 = 2.0;
 
 /// How far outside a square `2 * half` wide with corners `r` round a spot is, counted from its
 /// middle, and which way is out.
@@ -144,9 +118,8 @@ fn sheen_pixels(r: f32, s: f32) -> (Vec<u8>, u32, f32) {
     let half = side as f32 / 2.0;
     let mut out = vec![0u8; (side * side * 4) as usize];
     for (i, px) in out.chunks_exact_mut(4).enumerate() {
-        let (d, nx, ny) = outside((i as u32 % side) as f32 + 0.5 - half, (i as u32 / side) as f32 + 0.5 - half, half, r);
-        let f = nx * LIGHT.0 + ny * LIGHT.1;
-        let lit = if f > 0.0 { f * f } else { BACK * f * f };
+        let (d, _, ny) = outside((i as u32 % side) as f32 + 0.5 - half, (i as u32 / side) as f32 + 0.5 - half, half, r);
+        let lit = if ny < 0.0 { ny * ny } else { 0.15 * ny * ny };
         let depth = (-d).max(0.0);
         // (Gone by the middle, which is stretched.)
         let glow = (-depth / (SHEEN_IN * s)).exp() * (1.0 - depth / k).max(0.0);
@@ -182,27 +155,44 @@ pub const FADING: f32 = 0.6;
 /// side and the inset.
 fn fading_pixels(r: f32, s: f32, part: Part) -> (Vec<u8>, u32, f32) {
     let band = crate::slab::band(r, r, s);
-    let k = r.max(band).ceil().max(1.0) + 1.0;
+    cut_pixels(r, r.max(band), part, &|depth| {
+        let rim = (1.0 - depth / band).max(0.0);
+        FADING * rim * rim
+    })
+}
+
+/// The shape of a piece with corners `r` round, or a ring along its edge, as strong as `by` says
+/// for how far in a spot is; nothing changes any more `room` px in.
+fn cut_pixels(r: f32, room: f32, part: Part, by: &dyn Fn(f32) -> f32) -> (Vec<u8>, u32, f32) {
+    let k = room.ceil().max(1.0) + 1.0;
     let side = 2 * k as u32 + 1;
     let half = side as f32 / 2.0;
-    let ends = crate::slab::rim(band);
     let mut out = vec![0u8; (side * side * 4) as usize];
     for (i, px) in out.chunks_exact_mut(4).enumerate() {
-        let (x, y) = ((i as u32 % side) as f32 + 0.5 - half, (i as u32 / side) as f32 + 0.5 - half);
-        // (The outermost part ends at straight lines, as the nine-grid that draws it does.)
-        let in_rim = half - x.abs().max(y.abs()) < ends;
-        if (part == Part::Rim && !in_rim) || (part == Part::Inside && in_rim) {
-            continue;
-        }
-        let d = outside(x, y, half, r).0;
-        let rim = (1.0 - (-d).max(0.0) / band).max(0.0);
-        px.fill(((0.5 - d).clamp(0.0, 1.0) * FADING * rim * rim * 255.0).round() as u8);
+        let d = outside((i as u32 % side) as f32 + 0.5 - half, (i as u32 / side) as f32 + 0.5 - half, half, r).0;
+        let depth = (-d).max(0.0);
+        let there = match part {
+            Part::All => 1.0,
+            Part::Ring(ring) => {
+                let t = ((depth - ring.full) / (ring.gone - ring.full).max(0.1)).clamp(0.0, 1.0);
+                1.0 - t * t * (3.0 - 2.0 * t)
+            }
+        };
+        px.fill(((0.5 - d).clamp(0.0, 1.0) * there * by(depth) * 255.0).round() as u8);
     }
     (out, side, k)
 }
 
 pub fn fading(gfx: &Gfx, r: f32, s: f32, part: Part) -> Result<CompositionNineGridBrush> {
     stretched(gfx, fading_pixels(r, s, part))
+}
+
+/// The cut of `part` of a whole piece of glass, whose shape is `mask`. `each` as for `lit_edge`.
+pub fn cut(gfx: &Gfx, r: f32, mask: &CompositionBrush, part: Part, each: &dyn Fn(&CompositionNineGridBrush)) -> Result<CompositionBrush> {
+    let Part::Ring(ring) = part else { return Ok(mask.clone()) };
+    let nine = stretched(gfx, cut_pixels(r, r.max(ring.gone), part, &|_| 1.0))?;
+    each(&nine);
+    nine.cast()
 }
 
 fn stretched(gfx: &Gfx, (px, side, inset): (Vec<u8>, u32, f32)) -> Result<CompositionNineGridBrush> {
@@ -258,17 +248,16 @@ mod tests {
     }
 
     #[test]
-    fn the_edge_is_lit_from_the_top_left_with_an_answer_from_the_bottom_right() {
-        assert!(facing(LIGHT.0, LIGHT.1) > facing(-LIGHT.0, -LIGHT.1));
-        assert!(facing(-LIGHT.0, -LIGHT.1) > 4.0 * facing(-LIGHT.0, LIGHT.1));
-        let (px, side, k) = pixels(20.0, 1.0, 0.65);
+    fn the_edge_is_lit_from_above_with_an_answer_from_below_and_dark_at_the_sides() {
+        assert!(facing(-1.0) > facing(1.0) && facing(1.0) > 2.0 * facing(0.0));
+        let (px, side, k) = pixels(20.0, 1.0, 0.6);
         let mid = k as u32;
-        // The bright line, one pixel inside the edge: the top and the left alike, more than the right.
-        let (top, left, right) = (at(&px, side, mid, 1), at(&px, side, 1, mid), at(&px, side, side - 2, mid));
-        assert!(top[0] == left[0] && top[0] > right[0], "{top:?} {left:?} {right:?}");
-        // The very edge is darker than it's bright on the unlit side.
-        let edge = at(&px, side, side - 1, mid);
-        assert!(edge[3] > edge[0], "{edge:?}");
+        let (top, bottom, left, right) = (at(&px, side, mid, 0), at(&px, side, mid, side - 1), at(&px, side, 0, mid), at(&px, side, side - 1, mid));
+        // Bright lines above and below, and two sides alike, fainter and with a dark line in them.
+        assert!(top[0] > bottom[0] && bottom[0] > 100, "{top:?} {bottom:?}");
+        assert!(left == right && left[3] > left[0] + 20 && left[0] < bottom[0] / 2, "{left:?} {right:?}");
+        // The light is a thin line.
+        assert!(at(&px, side, mid, 3)[3] == 0);
     }
 
     #[test]

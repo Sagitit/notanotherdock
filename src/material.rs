@@ -78,8 +78,12 @@ impl Part {
 const FROST: f32 = 2.0;
 /// How much of what's behind, when bright, dark glass takes off so white words and pictures read.
 const DIM: f32 = 0.24;
-/// How milky light glass is, under dark words.
-const MILK: f32 = 0.18;
+/// How much soft grey dark glass mixes into what's behind: a touch, so that it has a body of its
+/// own over black. (More of it, and the glass turns to frosted plastic: the colours go.)
+const MIST: f32 = 0.06;
+/// How milky light glass is, under dark words: white enough to stand out as bright glass, clear enough
+/// to keep the colours behind it.
+const MILK: f32 = 0.24;
 /// What small words add to the dock's tint (of 255) on pop-ups: about a tenth.
 const WORDS_TINT: u8 = 26;
 
@@ -92,6 +96,7 @@ pub struct Material {
     /// How far the edge bends, in the Settings slider's units.
     pub bend: f32,
     pub dim: f32,
+    pub mist: f32,
     pub milk: f32,
     /// How strong the dark tint is (%).
     pub tint: f32,
@@ -114,6 +119,7 @@ pub fn of(part: Part, cfg: &Config) -> Material {
         vivid: own.vivid.unwrap_or(a.liquid_vivid) * 1.12,
         bend: own.bend.unwrap_or(a.liquid_bend),
         dim: DIM,
+        mist: MIST,
         milk: MILK,
         tint: own.dark.unwrap_or(a.liquid_dark),
         rim: own.rim.unwrap_or(a.liquid_rim),

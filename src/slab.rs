@@ -1,19 +1,20 @@
 //! The bend of liquid glass: a piece of it shows what's behind it as a thick slab with a rounded
-//! edge does. The middle is what's straight behind; towards the edge the light turns outwards, so
-//! the rim shows, squeezed together, what lies just outside the glass.
+//! edge does. The middle is what's straight behind; at the edge the light turns inwards, all round
+//! the shape, so the rim shows what lies further in: a line behind the glass runs up to the edge
+//! and turns back there.
 //!
 //! Windows' compositor does the bending itself, from the dock's live copy of the screen
-//! (`liquid`), with two nine-grids: one squeezes the picture over the whole bevel, the other lies
-//! over its outermost part and squeezes that harder. Where the piece is on the screen is part of
-//! the sum, so what shows in the glass is what's behind it in every picture Windows draws,
-//! however the piece slides or grows, with nothing drawn anew and nothing to swap when it comes
-//! to rest.
+//! (`liquid`): the piece shows the copy as it is, and over it lie two soft rings along the edge,
+//! each with the same picture drawn in towards the middle, the outer one nearly all the way. Where
+//! the piece is on the screen is part of the sum, so what shows in the glass is what's behind it
+//! in every picture Windows draws, however the piece slides or grows, with nothing drawn anew and
+//! nothing to swap when it comes to rest.
 //!
 //! Windows draws a picture made of other pictures again for each brush that shows it. Bending
 //! first down and then across with a brush per strip came to some 170 drawings of each piece in
 //! every frame, and brought the whole screen down to 10 pictures a second. So each picture here
 //! has one brush, and none is made of another. (A nine-grid of a picture that has one itself also
-//! gets its insets wrong.)
+//! gets its insets wrong.) The rings' own pictures are small: they show only the middle.
 
 use windows::Foundation::Numerics::Vector2;
 use windows::UI::Composition::*;
@@ -29,16 +30,22 @@ pub struct Place<'a> {
     pub with: Vec<(&'a str, CompositionObject)>,
 }
 
-/// The bevel at the edge of a piece: how wide it is, and how far the light turns at the most (px).
+/// One ring along the edge of a piece: what it shows is drawn in towards the middle by `scale`
+/// (1: as it is, 0: all of it), and it's all there `full` px inside the edge and gone at `gone`.
 #[derive(Clone, Copy, PartialEq, Debug)]
-struct Bevel {
-    band: f32,
-    thick: f32,
+pub struct Ring {
+    scale: f32,
+    pub full: f32,
+    pub gone: f32,
 }
 
-/// How much of the bevel is its outermost part, where the light turns so fast that it has a
-/// nine-grid of its own.
-const RIM: f32 = 0.2;
+/// The rings of a piece at 100% with the bend slider at 24, from the inside out.
+const RINGS: [Ring; 2] = [Ring { scale: 0.58, full: 8.0, gone: 19.0 }, Ring { scale: 0.04, full: 2.0, gone: 9.0 }];
+/// How far in from the edge lies what the light is drawn in towards (px at 100%), where the piece
+/// is large enough and its corners aren't rounder.
+const HEART: f32 = 40.0;
+/// Half as wide as this (px at 100%) and smaller, a piece has narrower rings.
+const SMALL: f32 = 30.0;
 
 /// How thick the glass is for the slider's `bend`. It shows from the first few steps (at 3,
 /// nearly half as much as at 24), every step further still adds some, and from 24 up it's in step
@@ -57,48 +64,24 @@ pub fn band(radius: f32, half: f32, s: f32) -> f32 {
     (radius.min(half).max(0.0) * 0.9).clamp(12.0 * s, 24.0 * s).min(half).max(1.0)
 }
 
-/// The room (px) a copy of the screen needs round a window for the widest bend.
+/// The room (px) a copy of the screen has round a window. (The bend looks inwards, so nothing
+/// from further out shows.)
 pub fn room(s: f32) -> i32 {
-    Bevel { band: 24.0 * s, thick: 24.0 * s * 1.3 * 2.0 }.turn(0.0).ceil() as i32 + 2
+    (8.0 * s).ceil() as i32 + 2
 }
 
-impl Bevel {
-    fn new(radius: f32, w: f32, h: f32, s: f32, bend: f32) -> Bevel {
-        let band = band(radius, w.min(h) * 0.5, s).round().max(1.0);
-        Bevel { band, thick: band * 1.3 * thickness(bend) }
+/// The rings of a piece `size` large with corners `radius` round, for the slider's `bend`.
+fn rings(radius: f32, size: (f32, f32), s: f32, bend: f32) -> Vec<Ring> {
+    let thick = thickness(bend);
+    if thick <= 0.0 {
+        return Vec::new();
     }
-
-    /// How far out the light is turned `depth` px inside the edge. The bevel is a quarter of a
-    /// circle in section: the bend follows from how steep it is there (Snell's law).
-    fn turn(&self, depth: f32) -> f32 {
-        let x = 1.0 - (depth / self.band).clamp(0.0, 1.0);
-        let steep = (x * x).min(0.999).asin();
-        self.thick * (steep - (steep.sin() / 1.5).asin()).tan()
-    }
-
-    /// The two stretches of the bend: over the whole bevel, and over its outermost part.
-    fn stretches(&self) -> [Stretch; 2] {
-        let shows = |depth: f32| depth - self.turn(depth);
-        let rim = rim(self.band);
-        if self.band <= rim + 1.0 {
-            let whole = Stretch { to: self.band, of: self.band, out: self.turn(0.0) };
-            return [whole, whole];
-        }
-        // Each is as steep as the bend is on the whole between its ends, and goes on like that to
-        // the piece's edge. (The outermost pixel, where the light all but lies flat, doesn't count.)
-        let inner = (self.band - shows(rim)) / (self.band - rim);
-        let outer = (shows(rim) - shows(1.0)) / (rim - 1.0);
-        [Stretch { to: self.band, of: self.band, out: inner * self.band - self.band }, Stretch { to: rim, of: shows(rim), out: outer * rim - shows(rim) }]
-    }
-}
-
-/// The picture from `out` px outside the piece to `of` px inside it, squeezed in between the
-/// piece's edge and `to` px inside it.
-#[derive(Clone, Copy, PartialEq, Debug)]
-struct Stretch {
-    to: f32,
-    of: f32,
-    out: f32,
+    // (It may still be to be sized.)
+    let least = size.0.min(size.1);
+    let half = if least + 1.0 < 2.0 * radius || least <= 1.0 { 2.0 * radius } else { least * 0.5 };
+    let wide = s * (half / (SMALL * s)).clamp(0.4, 1.0) * thick.max(1.0).sqrt();
+    let most = half.max(2.0);
+    RINGS.map(|r| Ring { scale: 1.0 - (1.0 - r.scale) * thick.min(1.0), full: (r.full * wide).min(most * 0.5), gone: (r.gone * wide).min(most) }).to_vec()
 }
 
 fn animate(c: &Compositor, target: &CompositionObject, prop: &str, expr: &str, with: &[(&str, &CompositionObject)]) -> Result<()> {
@@ -112,67 +95,61 @@ fn animate(c: &Compositor, target: &CompositionObject, prop: &str, expr: &str, w
 /// Fills `body`, which covers the piece of glass `piece`, with what `copy` (a copy of the screen)
 /// has behind it, bent at its edges. `radius`: its corners, `size`: as large as it is now or, if
 /// it's still to be sized, may be (px at the display's scale `s`), `bend`: the settings' slider.
-/// `mask`: the piece's shape, cut to that part of it where it isn't the same all over.
+/// `mask`: the piece's shape, or a ring along its edge.
 #[allow(clippy::too_many_arguments)]
 pub fn fill(c: &Compositor, body: &SpriteVisual, piece: &ContainerVisual, copy: &Visual, place: &Place, (radius, size, s): (f32, (f32, f32), f32), bend: f32, mask: &dyn Fn(Part) -> Result<CompositionBrush>) -> Result<()> {
-    let bevel = Bevel::new(radius, size.0.max(4.0 * radius), size.1.max(4.0 * radius), s, bend);
-    let [whole, rim] = bevel.stretches();
     let kids = body.Children()?;
     kids.RemoveAll()?;
-    if bevel.turn(0.0) < 1.0 || rim == whole {
-        body.SetBrush(&squeezed(c, piece, copy, place, whole, false, &mask(Part::All)?)?)?;
-    } else {
-        body.SetBrush(&squeezed(c, piece, copy, place, whole, false, &mask(Part::Inside)?)?)?;
+    body.SetBrush(&drawn_in(c, piece, copy, place, None, &mask(Part::All)?)?)?;
+    for ring in rings(radius, size, s, bend) {
         let over = c.CreateSpriteVisual()?;
         over.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
-        over.SetBrush(&squeezed(c, piece, copy, place, rim, true, &mask(Part::Rim)?)?)?;
+        over.SetBrush(&drawn_in(c, piece, copy, place, Some((ring.scale, radius.max(HEART * s))), &mask(Part::Ring(ring))?)?)?;
         kids.InsertAtTop(&over)?;
     }
     Ok(())
 }
 
-/// The parts a piece is drawn in: its outermost part lies over the rest.
+/// The parts a piece is drawn in: the rings lie over the whole.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Part {
     All,
-    Inside,
-    Rim,
+    Ring(Ring),
 }
 
-/// How far in from the edge (px) the outermost part of a bevel `band` px wide reaches.
-pub fn rim(band: f32) -> f32 {
-    (RIM * band.round()).round().max(2.0)
-}
-
-/// What's behind `piece`, squeezed at its edges as `by` says and cut to `mask`; `hollow`: only
-/// that, without the middle.
-fn squeezed(c: &Compositor, piece: &ContainerVisual, copy: &Visual, place: &Place, by: Stretch, hollow: bool, mask: &CompositionBrush) -> Result<CompositionBrush> {
+/// What's behind `piece` cut to `mask`; `by`: along the edges (up to so many px in, or half the
+/// piece) drawn in towards the middle by a scale.
+fn drawn_in(c: &Compositor, piece: &ContainerVisual, copy: &Visual, place: &Place, by: Option<(f32, f32)>, mask: &CompositionBrush) -> Result<CompositionBrush> {
     let q: CompositionObject = piece.cast()?;
     let mut with: Vec<(&str, &CompositionObject)> = place.with.iter().map(|(n, o)| (*n, o)).collect();
     with.push(("q", &q));
-    let ([x, y], [kx, ky], out) = (&place.at, place.scale, by.out);
+    let ([x, y], [kx, ky]) = (&place.at, place.scale);
+    // How far in the picture begins.
+    let (k, deep) = by.unwrap_or((1.0, 0.0));
+    let heart = format!("Clamp(Min(q.Size.X, q.Size.Y) * 0.5 - 0.5, 0.5, {deep})");
+    let cut = if by.is_some() { format!("({} * {heart})", 1.0 - k) } else { "0".into() };
     let behind = c.CreateVisualSurface()?;
     behind.SetSourceVisual(copy)?;
     let object: CompositionObject = behind.cast()?;
-    animate(c, &object, "SourceOffset", &format!("Vector2({x} - {out} * {kx}, {y} - {out} * {ky})"), &with)?;
-    animate(c, &object, "SourceSize", &format!("Vector2(Max((q.Size.X + {0}) * {kx}, 1), Max((q.Size.Y + {0}) * {ky}, 1))", 2.0 * out), &[("q", &q)])?;
+    animate(c, &object, "SourceOffset", &format!("Vector2({x} + {cut} * {kx}, {y} + {cut} * {ky})"), &with)?;
+    animate(c, &object, "SourceSize", &format!("Vector2(Max((q.Size.X - 2 * {cut}) * {kx}, 1), Max((q.Size.Y - 2 * {cut}) * {ky}, 1))"), &[("q", &q)])?;
     let picture = c.CreateSurfaceBrushWithSurface(&behind)?;
     picture.SetStretch(CompositionStretch::Fill)?;
     let shaped = c.CreateMaskBrush()?;
     shaped.SetMask(mask)?;
-    if out < 0.5 {
+    if by.is_none() {
         shaped.SetSource(&picture)?;
         return shaped.cast();
     }
     let grid = c.CreateNineGridBrush()?;
     grid.SetSource(&picture)?;
-    grid.SetIsCenterHollow(hollow)?;
     // Windows measures the insets on the picture as filled out to the size it's drawn at, not on
     // the picture itself, so they depend on the size of the piece.
     for (sides, axis) in [(["Left", "Right"], "X"), (["Top", "Bottom"], "Y")] {
-        let inset = format!("({} * Max(q.Size.{axis}, 1) / (Max(q.Size.{axis}, 1) + {}))", by.of + out, 2.0 * out);
+        let size = format!("Max(q.Size.{axis}, 1)");
+        let left = format!("Max({size} - 2 * {cut}, 0.1)");
         for side in sides {
-            for (prop, sum) in [("Inset", inset.clone()), ("InsetScale", format!("{} / {inset}", by.to))] {
+            for (prop, sum) in [("Inset", format!("{k} * {heart} * {size} / {left}")), ("InsetScale", format!("{left} / ({k} * {size})"))] {
                 animate(c, &grid.cast()?, &format!("{side}{prop}"), &sum, &[("q", &q)])?;
             }
         }
@@ -193,32 +170,25 @@ mod tests {
             assert!(now > was && now >= (step as f32 / 24.0).min(1.6), "{step}");
             was = now;
         }
+        // It draws in further up to 24, and reaches further in from there.
+        let of = |bend| rings(26.0, (300.0, 78.0), 1.0, bend);
+        assert!(of(12.0)[1].scale > of(24.0)[1].scale && of(24.0)[1].scale == of(40.0)[1].scale && of(40.0)[1].gone > of(24.0)[1].gone);
     }
 
     #[test]
-    fn the_two_stretches_follow_the_slab_and_meet() {
-        for (radius, w, h, s, bend) in [(26.0, 300.0, 78.0, 1.0, 40.0), (21.0, 80.0, 80.0, 1.0, 24.0), (40.0, 900.0, 600.0, 2.0, 48.0), (8.0, 200.0, 36.0, 1.25, 3.0)] {
-            let b = Bevel::new(radius, w, h, s, bend);
-            let shown = |by: Stretch, at: f32| -by.out + at * (by.of + by.out) / by.to;
-            let [whole, rim] = b.stretches();
-            assert!((shown(whole, b.band) - b.band).abs() < 0.01 && (shown(whole, rim.to) - shown(rim, rim.to)).abs() < 0.01);
-            // What's further in shows further in: nothing is mirrored.
-            assert!(rim.of > -rim.out && whole.out >= 0.0 && rim.out >= whole.out, "{rim:?}");
-            assert!(rim.out <= room(s) as f32);
-            // Past the outermost pixels, no spot is far off the true bend.
-            let mut at = 1.0 + s;
-            while at < b.band {
-                let by = if at < rim.to { rim } else { whole };
-                assert!((shown(by, at) - (at - b.turn(at))).abs() < 0.22 * b.band, "{at}: {}", shown(by, at));
-                at += 0.5;
-            }
+    fn the_rings_fit_the_piece_and_the_outer_one_draws_in_more() {
+        for (radius, size, s, bend) in [(26.0, (300.0, 78.0), 1.0, 40.0), (21.0, (80.0, 80.0), 1.0, 24.0), (40.0, (900.0, 600.0), 2.0, 48.0), (15.0, (120.0, 30.0), 1.25, 24.0), (8.0, (0.0, 0.0), 1.25, 3.0)] {
+            let all = rings(radius, size, s, bend);
+            assert_eq!(all.len(), RINGS.len());
+            assert!(all.iter().all(|r| r.scale < 1.0 && r.scale > 0.0 && r.full < r.gone && r.gone <= if size.0 > 0.0 { size.0.min(size.1) * 0.5 } else { 2.0 * radius }), "{all:?}");
+            assert!(all.windows(2).all(|w| w[1].scale < w[0].scale && w[1].gone <= w[0].gone), "{all:?}");
         }
     }
 
     #[test]
     fn no_bend_asked_for_none_given() {
-        assert_eq!(Bevel::new(20.0, 300.0, 70.0, 1.0, 0.0).turn(0.0), 0.0);
+        assert!(rings(20.0, (300.0, 70.0), 1.0, 0.0).is_empty());
         // A few steps already show, on a small menu's piece too.
-        assert!(Bevel::new(8.0, 200.0, 36.0, 1.0, 3.0).turn(0.0) > 5.0);
+        assert!(rings(8.0, (200.0, 36.0), 1.0, 3.0)[1].scale < 0.7);
     }
 }

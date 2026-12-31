@@ -89,12 +89,14 @@ impl View<'_> {
         if !page.new.is_empty() {
             sections.push(Section { header: Some(crate::lang::t("New since you last looked")), rows: vec![wall("wp_new", walls::Wall::Tiles(page.new))] });
         }
-        let mut pictures = Vec::new();
-        pictures.push(match page.empty {
-            Some((title, desc)) => none("wp_all", title, desc),
-            None => wall("wp_all", walls::Wall::Tiles(page.shown)),
-        });
-        sections.push(Section { header: None, rows: pictures });
+        // (Nothing under the new ones when they are all there is.)
+        let pictures = match page.empty {
+            Some((title, desc)) => Some(none("wp_all", title, desc)),
+            None => (!page.shown.is_empty()).then(|| wall("wp_all", walls::Wall::Tiles(page.shown))),
+        };
+        if let Some(pictures) = pictures {
+            sections.push(Section { header: None, rows: vec![pictures] });
+        }
         sections.push(Section { header: None, rows: vec![row("wp_clear", "\u{E74D}", crate::lang::t("Kept on this PC"), &page.disk, Button(crate::lang::t("Remove unused")))] });
         Page { cards: Vec::new(), sections }
     }

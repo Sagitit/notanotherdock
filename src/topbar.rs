@@ -1026,7 +1026,7 @@ impl Bar {
     fn round_pill(&self) -> Result<()> {
         let brush = self.gfx.compositor.CreateMaskBrush()?;
         brush.SetSource(&self.pill_brush)?;
-        brush.SetMask(&self.gfx.rounded_brush((PILL * self.s * 0.5).floor(), None)?)?;
+        brush.SetMask(&self.gfx.rounded_brush((PILL * self.s).round() * 0.5, None)?)?;
         self.pill.SetBrush(&brush)
     }
 
@@ -1369,8 +1369,25 @@ impl Bar {
             let hold = first - (9.0 * self.s).round();
             r.left = (r.right - stretch.shown()).clamp(hold - (6.0 * self.s).round(), hold);
         }
+        // A widget in a capsule lights up in that very shape; one in colour hides what's behind it,
+        // so the light goes over it.
+        let coloured = match lit {
+            Some(Part::Widget(id)) => {
+                if let (Some(r), None, true, Some((_, (_, to)))) = (&mut at, stretch, self.shown.capsules.is_some(), self.shapes.iter().find(|s| s.0 == id)) {
+                    let out = (CAPSULE_PAD * self.s).round();
+                    (r.left, r.right) = (to.0 - out, to.1 + out);
+                }
+                self.shown.capsules == Some(true)
+            }
+            _ => false,
+        };
+        if let Ok(kids) = self.marks.Children() {
+            let _ = kids.Remove(&self.pill);
+            let _ = if coloured { kids.InsertAtTop(&self.pill) } else { kids.InsertAbove(&self.pill, &self.under) };
+        }
+        let dark = self.shown.ink && self.backed() && !coloured;
         let was = self.pill.Opacity().unwrap_or(0.0) > 0.0;
-        let _ = self.pill_brush.SetColor(color(if self.shown.ink && self.backed() { (0, 0, 0, 255) } else { (255, 255, 255, 255) }));
+        let _ = self.pill_brush.SetColor(color(if dark { (0, 0, 0, 255) } else { (255, 255, 255, 255) }));
         if let Some(r) = at {
             if !was || stretch.is_some() {
                 let _ = self.pill.SetImplicitAnimations(None::<&ImplicitAnimationCollection>);
@@ -1387,7 +1404,7 @@ impl Bar {
             (true, true) => 0.32,
         };
         // On the light frost the pill is black: less of it does the same.
-        let _ = self.pill.SetOpacity(if self.shown.ink && self.backed() { strength * 0.5 } else { strength });
+        let _ = self.pill.SetOpacity(if dark { strength * 0.5 } else { strength });
     }
 
     /// A line of the bar's text, at most `most` DIPs long, and how wide it is.
@@ -1759,7 +1776,7 @@ impl Bar {
                             skies = true;
                         }
                         brush.SetColor(&rim);
-                        ctx.DrawRoundedRectangle(&pill, &brush, 1.0, None);
+                        ctx.DrawRoundedRectangle(&crate::gfx::ring(pill.rect, pill.radiusX, 1.0), &brush, 1.0, None);
                     }
                     brush.SetColor(&ink);
                 }

@@ -1459,7 +1459,7 @@ impl Gfx {
                 ctx.say_layout(D2D_POINT_2F { x: x + padx, y: y + pady + scale.max(1.0) }, &layout, &shade, D2D1_DRAW_TEXT_OPTIONS_NONE);
             } else {
                 ctx.FillRoundedRectangle(&pill, &bg);
-                ctx.DrawRoundedRectangle(&pill, &edge, 1.0, None);
+                ctx.DrawRoundedRectangle(&ring(pill.rect, pill.radiusX, 1.0), &edge, 1.0, None);
             }
             ctx.say_layout(D2D_POINT_2F { x: x + padx, y: y + pady }, &layout, &fg, D2D1_DRAW_TEXT_OPTIONS_NONE);
             drawing.end()?;
@@ -1938,7 +1938,7 @@ impl Gfx {
                         let g: Vec<u16> = "\u{E8D6}".encode_utf16().collect();
                         ctx.say(&g, &note, &r, &brush(0.8 * aside)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                     }
-                    let edge = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 }, radiusX: corner, radiusY: corner };
+                    let edge = ring(r, corner, 1.0);
                     ctx.DrawRoundedRectangle(&edge, &ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.14 }, None)?, 1.0, None);
                     if aside < 1.0 {
                         // (So the button on it can be seen, whatever the cover.)
@@ -3592,6 +3592,29 @@ pub struct Rounded {
     pub inside: Option<ContainerVisual>,
 }
 
+/// A line `width` px wide just inside a shape `r` with corners `radius` round (px), as Direct2D
+/// draws lines: along their middle. Its corners are that much less round, so that its outside is
+/// the shape's own.
+pub fn ring(r: D2D_RECT_F, radius: f32, width: f32) -> D2D1_ROUNDED_RECT {
+    let h = width * 0.5;
+    let round = (radius.min((r.bottom - r.top) * 0.5).min((r.right - r.left) * 0.5) - h).max(0.0);
+    D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + h, top: r.top + h, right: r.right - h, bottom: r.bottom - h }, radiusX: round, radiusY: round }
+}
+
+#[test]
+fn a_line_round_a_pill_has_the_pills_own_ends() {
+    let pill = D2D_RECT_F { left: 10.0, top: 4.0, right: 90.0, bottom: 34.0 };
+    // (Also when it's asked to be rounder than it can be.)
+    for radius in [15.0, 40.0] {
+        let line = ring(pill, radius, 2.0);
+        assert_eq!((line.radiusX, line.radiusY), (14.0, 14.0));
+        // The middle of its ends is the pill's.
+        assert_eq!((line.rect.left + line.radiusX, line.rect.right - line.radiusX), (25.0, 75.0));
+        assert_eq!((line.rect.top, line.rect.bottom), (5.0, 33.0));
+    }
+    assert_eq!(ring(pill, 0.0, 2.0).radiusX, 0.0);
+}
+
 /// The corner pieces of `nine` follow `corners`' "Scale".
 fn follow_corners(c: &Compositor, nine: &CompositionNineGridBrush, corners: &CompositionPropertySet) -> Result<()> {
     for side in ["LeftInsetScale", "TopInsetScale", "RightInsetScale", "BottomInsetScale"] {
@@ -3768,7 +3791,9 @@ impl Rounded {
         // dock's glass (not Windows' blur, which only hands out an already-blurred picture).
         let scale = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(gfx.hwnd) }.max(96) as f32 / 96.0;
         let area = if liquid { crate::liquid::area(&gfx.compositor, gfx.hwnd) } else { None };
-        if area.is_some() {
+        if let Some(area) = &area {
+            // (Light over a pale backdrop, as its words are.)
+            area.set_light(!crate::settings::popup_dark());
             // It may have moved or opened: bring its copy up to date.
             crate::liquid::refresh();
         }
@@ -3806,7 +3831,7 @@ impl Rounded {
             if let (true, Some(a)) = (brush.cast::<CompositionBackdropBrush>().is_ok(), area.as_ref()) {
                 let size = panel.Size()?;
                 let place = panel_place(gfx, self.inside.as_ref(), a)?;
-                crate::slab::fill(c, sprite, panel, &a.visual.cast()?, &place, (r, (size.X, size.Y), scale), material.bend, &|_| Ok(mask.clone()))?;
+                crate::slab::fill(c, sprite, panel, &a.visual.cast()?, &place, (r, (size.X, size.Y), scale), material.bend, &|part| crate::rim::cut(gfx, r, &mask, part, &follow))?;
                 under = Some(sprite.clone());
             } else if brush.cast::<CompositionBackdropBrush>().is_ok() {
                 // Windows' mask brush won't take the blur: an alpha-mask effect will.
@@ -3933,7 +3958,8 @@ impl Shards {
     /// Takes over the settings and the scale. Call when the panel is laid out.
     pub fn dress(&mut self, gfx: &Gfx, cfg: &crate::config::Config, s: f32) {
         self.area = crate::liquid::area(&gfx.compositor, gfx.hwnd);
-        if self.area.is_some() {
+        if let Some(area) = &self.area {
+            area.set_light(!crate::settings::popup_dark());
             crate::liquid::refresh();
         }
         let material = crate::material::of(crate::material::Part::of(gfx.hwnd), cfg);
@@ -4046,7 +4072,7 @@ impl Shards {
                     scale: ["1", "1"],
                     with: on,
                 };
-                crate::slab::fill(c, &body, &holder, &area.visual.cast()?, &place, (r, (w, h), s), f32::from_bits(self.look.1), &|_| Ok(mask.clone()))?;
+                crate::slab::fill(c, &body, &holder, &area.visual.cast()?, &place, (r, (w, h), s), f32::from_bits(self.look.1), &|part| crate::rim::cut(gfx, r, &mask, part, &|_| {}))?;
             }
             None => body.SetBrush(&crate::effects::vivid_masked(c, &c.CreateHostBackdropBrush()?.cast()?, &mask, 1.7)?)?,
         }
@@ -4113,7 +4139,7 @@ pub fn panel_tint_of(part: crate::material::Part, cfg: &crate::config::Config, d
         // (what keeps the text readable is the copy behind them, see `liquid::lift_table`).
         let a = if crate::access::opaque() { 255 } else { LIGHT_PANEL.A };
         let thin = ((material.tint * 2.55).round() as u8).saturating_add(material.extra_tint);
-        return if look.liquid { Color { A: if crate::access::opaque() { 255 } else { thin }, ..LIGHT_PANEL } } else { Color { A: a, ..LIGHT_PANEL } };
+        return if look.liquid { if crate::access::opaque() { Color { A: 255, ..LIGHT_PANEL } } else { Color { A: thin, R: 252, G: 252, B: 253 } } } else { Color { A: a, ..LIGHT_PANEL } };
     }
     // Liquid glass is the dock's own, with a little more of its tint under small words.
     let words = material.extra_tint;
@@ -4335,25 +4361,28 @@ fn glass_pixels(col: &[[f32; 3]], alpha: &[f32], mask: &[f32], w: usize, h: usiz
             let hl = (face.max(0.0) * 1.2).min(1.0) * m;
             let rim = edge * m * 0.35;
             let (c, a) = if colour {
-                // Coloured glass: lighter towards its top, a little see-through towards its
-                // bottom (the tile's colour shows through), a gentle bulge, and a bright rim all
-                // round, strongest on its top edges and again, fainter, on its bottom ones, where
+                // Coloured glass: the app's own colours, a little see-through towards its
+                // bottom (the tile's colour shows through), a gentle bulge, and a soft lit edge,
+                // strongest on its top edges and again, fainter, on its bottom ones, where
                 // light passing through the glass gathers.
-                // Besides the thin rims, add a wide soft glow just
+                // Besides the thin edges, add a wide soft glow just
                 // inside the top edges (fainter inside the bottom ones) and slightly darker sides.
+                // The light stays gentle and the edge is a pale tone of the colour beside it, never
+                // plain white: at dock size a white edge reads as a white line round the logo.
                 let g = if cut { m } else { alpha[i] };
                 let t = ((y as f32 - top) / tall.max(1.0)).clamp(0.0, 1.0);
                 let spec = (face.max(0.0) * 1.3 + (-face).max(0.0) * 0.75).min(1.0) * m;
                 let gyw = (wide[(y + 1).min(h - 1) * w + x] - wide[y.saturating_sub(1) * w + x]) * kw;
-                let glow = (gyw.max(0.0) + (-gyw).max(0.0) * 0.5).min(1.0) * m * 0.4;
+                let glow = (gyw.max(0.0) + (-gyw).max(0.0) * 0.5).min(1.0) * m * 0.16;
                 let gxc = (crisp[y * w + (x + 1).min(w - 1)] - crisp[y * w + x.saturating_sub(1)]) * kc;
                 let gyc = (crisp[(y + 1).min(h - 1) * w + x] - crisp[y.saturating_sub(1) * w + x]) * kc;
                 let side = (gxc.abs() - gyc.abs()).max(0.0).min(1.0) * m;
-                let mut c = mix3(col[i], white, 0.14 * (1.0 - t));
-                c = mix3(c, white, (curve.max(0.0) * 0.35).min(0.35) * m);
+                let mut c = mix3(col[i], white, 0.04 * (1.0 - t));
+                c = mix3(c, white, (curve.max(0.0) * 0.16).min(0.16) * m);
                 c = mix3(c, white, glow);
                 c = [c[0] * (1.0 - 0.22 * side), c[1] * (1.0 - 0.22 * side), c[2] * (1.0 - 0.22 * side)];
-                c = mix3(c, white, spec.max(edge * m * 0.3) * 0.9);
+                let pale = mix3(col[i], white, 0.55);
+                c = mix3(c, pale, spec.max(edge * m * 0.3) * 0.55);
                 // The light may not wash a dark mark out of a lighter tile.
                 let (own, now) = (luminance(col[i]), luminance(c));
                 let gap = surface - own;
@@ -4361,8 +4390,8 @@ fn glass_pixels(col: &[[f32; 3]], alpha: &[f32], mask: &[f32], w: usize, h: usiz
                 if gap > 0.15 && now > most {
                     c = mix3(c, col[i], (now - most) / (now - own).max(1e-4));
                 }
-                let mut a = g * if cut { 0.97 - 0.12 * t } else { 1.0 - 0.12 * t };
-                a += spec * 0.8 * (1.0 - a);
+                let mut a = g * if cut { 0.98 - 0.07 * t } else { 1.0 - 0.07 * t };
+                a += spec * 0.35 * (1.0 - a);
                 // Over its chromatic shadow, which shows only outside the glyph.
                 let sa = s * shade * (1.0 - g);
                 let total = a + sa * (1.0 - a);

@@ -5,6 +5,7 @@
 
 use crate::gfx::{Upright as _, Formats as _};
 use super::*;
+pub(super) use super::room::{Place, Spot, aim, close_rows, is_free, make_room, remove, resize};
 use crate::gfx::Engine;
 use super::fx::{self, Move};
 use crate::gfx::Shard;
@@ -647,9 +648,10 @@ impl Quick {
     pub(super) fn placed(&self) -> Vec<(Item, D2D_RECT_F, Size)> {
         let items = self.items();
         let sizes: Vec<Size> = items.iter().map(|x| x.1).collect();
-        let pin = self.resizing.and_then(|r| items.iter().position(|x| x.0 == r.item).map(|i| (i, r.col, r.row)));
         let wanted: Vec<_> = items.iter().map(|x| self.arranged.place(x.0)).collect();
-        pack_kept(&sizes, &wanted, pin).into_iter().zip(items).map(|(p, (item, size))| (item, cell(p, size), size)).collect()
+        // (While something's held it's all laid out already, empty rows and all.)
+        let held = self.before.is_some().then(|| wanted.iter().copied().collect::<Option<Vec<_>>>()).flatten();
+        held.unwrap_or_else(|| pack_kept(&sizes, &wanted, None)).into_iter().zip(items).map(|(p, (item, size))| (item, cell(p, size), size)).collect()
     }
 
     /// Where `item` is (DIPs) and how big; nowhere if it isn't shown.
@@ -676,6 +678,22 @@ impl Quick {
         // (Past the panel's side it grows back over the others, as it will lie once it's let go.)
         let over = (r.left + w - (SIDE + GRID + GIVE_MOST) * s).max(0.0);
         D2D_RECT_F { left: r.left - over, right: r.left - over + w, bottom: r.top + h, ..r }
+    }
+
+    /// A rectangle's top left corner (window pixels), in places from the first one.
+    pub(super) fn in_places(&self, r: D2D_RECT_F) -> (f32, f32) {
+        ((r.left / self.s - SIDE) / STEP, (r.top / self.s - self.head() - TOP) / STEP)
+    }
+
+    /// The rows of places shown: also those that only something held left empty.
+    fn shown_rows(&self) -> usize {
+        self.soft_rows().max(self.kept_rows().unwrap_or(0.0)) as usize
+    }
+
+    /// Where a carried control will land (window pixels).
+    fn landing(&self) -> Option<D2D_RECT_F> {
+        let d = self.drag.filter(|d| d.started && self.before.is_some())?;
+        Some(self.scaled(self.place_of(d.item).0))
     }
 
     /// How far down the controls reach, in rows.
@@ -1060,16 +1078,20 @@ impl Quick {
             let shows = clear(None, D2D_RECT_F { left: (SIDE + 2.0) * s, top: top + 2.0 * s, right: (SIDE + 130.0) * s, bottom: top + (ADD_H - 4.0) * s });
             in_add(&mut || {
                 let title = if spares.is_empty() { crate::lang::t("Every Control Is Shown") } else { crate::lang::t("Add a Control") };
-                pen.loose(title, D2D_RECT_F { left: (SIDE + 2.0) * s, top: top + 2.0 * s, right: (W - SIDE) * s, bottom: top + (ADD_H - 4.0) * s }, NAME, 0.92 * shows)
+                pen.loose(title, D2D_RECT_F { left: (SIDE + 2.0) * s, top: top + 2.0 * s, right: (W - SIDE) * s, bottom: top + (ADD_H - 4.0) * s }, NAME, 0.92 * shows.min(self.above_sliders(top + (ADD_H - 4.0) * s)))
             })?;
             // Faint circles in the places that are empty.
             let taken = self.placed();
-            for row in 0..self.soft_rows() as usize {
+            if let Some(r) = self.landing() {
+                pen.fill(r, corner(r, s), pen.wash(0.16 * et))?;
+            }
+            let slid = self.slid * (1.0 - self.moved());
+            for row in 0..self.shown_rows() {
                 for col in 0..4 {
                     let c = cell((col, row), Size::Small);
                     let mid = ((c.left + c.right) / 2.0, (c.top + c.bottom) / 2.0);
                     if !taken.iter().any(|(_, r, _)| mid.0 > r.left && mid.0 < r.right && mid.1 > r.top && mid.1 < r.bottom) {
-                        pen.fill(self.scaled(c), 99.0 * s, pen.wash(0.07 * et))?;
+                        pen.fill(moved_by(self.scaled(c), 0.0, slid), 99.0 * s, pen.wash(0.07 * et))?;
                     }
                 }
             }
@@ -1087,7 +1109,7 @@ impl Quick {
                 continue;
             }
             let room = self.room_for(&r);
-            let shows = clear(Some(item), r);
+            let shows = clear(Some(item), r).min(if spare { 1.0 } else { self.held_room(item, &r) });
             let mut draw = || -> Result<()> {
                 pen.alpha.set(shows * if spare { appear * room } else { 1.0 });
                 self.soft_cell(&pen, hit, item, r, et, true)
@@ -1104,8 +1126,12 @@ impl Quick {
         }
         pen.alpha.set(1.0);
         for (i, &sl) in self.sliders.iter().enumerate() {
-            self.soft_slider(&pen, i, sl)?;
+            // (With nothing to add, there's no room but over these.)
+            let shows = clear(None, self.scaled(card(i, self.sliders_y())));
+            pen.alpha.set(shows);
+            crate::gfx::faded(ctx, shows, || self.soft_slider(&pen, i, sl))?;
         }
+        pen.alpha.set(1.0);
         self.soft_foot(&pen, et)?;
         pen.pieces.borrow_mut().append(&mut later);
         // (Laid down once this drawing is done: glass is drawn as well, and only one goes on at a time.)
@@ -1151,6 +1177,12 @@ impl Quick {
         let s = self.s;
         let below = if self.sliders.is_empty() { f32::MAX } else { self.scaled(card(0, self.sliders_y())).top };
         ((below - r.bottom - (NAME_H - 2.0) * s) / (10.0 * s)).clamp(0.0, 1.0)
+    }
+
+    /// The same for one of yours, pushed down by what's held.
+    fn held_room(&self, item: Item, r: &D2D_RECT_F) -> f32 {
+        let held = self.carried(item) || self.resizing.is_some_and(|h| h.item == item);
+        if held { 1.0 } else { self.above_sliders(r.bottom) }
     }
 
     /// One control in `r`, with what belongs to it: its name if it's one to add, and the marks
@@ -1235,10 +1267,10 @@ impl Quick {
                 there.push(item);
                 let pic = &mut glide.cells[i];
                 let spare = matches!(hit, Hit::Spare(_));
-                let shows = if spare { self.room_for(&r) } else { 1.0 };
+                let shows = if spare { self.room_for(&r) } else { self.held_room(item, &r) };
                 pic.group.SetOpacity(shows)?;
                 let shard = self.glide_cell(pic, hit, item, r, et, edge)?;
-                let strength = if spare { appear * shows } else { 1.0 };
+                let strength = if spare { appear * shows } else { shows };
                 let to = if spare { &mut over } else { &mut under };
                 to.push(Shard { alpha: strength, ..shard });
             }
@@ -1430,7 +1462,7 @@ impl Quick {
         let adding = et > 0.0;
         let wide = |top: f32, bottom: f32| D2D_RECT_F { left: 0.0, top, right: (W * s).ceil(), bottom };
         // The faint circles in the places that are empty: they stay put.
-        let rows = self.soft_rows() as usize;
+        let rows = self.shown_rows();
         let mut empty = 0u64;
         if adding {
             let taken = self.placed();
@@ -1442,17 +1474,24 @@ impl Quick {
                 }
             }
         }
-        let places = (empty != 0).then(|| wide(self.scaled(cell((0, 0), Size::Small)).top.floor(), self.scaled(cell((3, rows - 1), Size::Small)).bottom.ceil()));
-        self.glide_part(glide, PLACES, places, lift, 1.0, empty, &|pen| {
+        let landing = self.landing();
+        // (Which places are empty, and where the carried one lands.)
+        let shows = landing.map_or(empty, |r| empty ^ ((r.left as u64) << 48) ^ ((r.top as u64) << 32) ^ (1 << 63));
+        let slid = (self.slid * (1.0 - self.moved())).round();
+        let places = (shows != 0).then(|| wide(slid + self.scaled(cell((0, 0), Size::Small)).top.floor(), slid + self.scaled(cell((3, rows - 1), Size::Small)).bottom.ceil()));
+        self.glide_part(glide, PLACES, places, lift, 1.0, shows, &|pen| {
+            if let Some(r) = landing {
+                pen.fill(moved_by(r, 0.0, slid), corner(r, s), pen.wash(0.16 * et))?;
+            }
             for i in (0..64).filter(|i| empty & (1 << i) != 0) {
-                pen.fill(self.scaled(cell((i % 4, i / 4), Size::Small)), 99.0 * s, pen.wash(0.07 * et))?;
+                pen.fill(moved_by(self.scaled(cell((i % 4, i / 4), Size::Small)), 0.0, slid), 99.0 * s, pen.wash(0.07 * et))?;
             }
             Ok(())
         })?;
         let none = adding && self.spare_items().is_empty();
         let add_y = self.add_y();
         let heading = adding.then(|| wide(add_y, add_y + ADD_H * s));
-        self.glide_part(glide, HEADING, heading, lift, between(et, 0.25, 1.0), none as u64, &|pen| {
+        self.glide_part(glide, HEADING, heading, lift, between(et, 0.25, 1.0) * self.above_sliders(add_y + (ADD_H - 4.0) * s), none as u64, &|pen| {
             let title = if none { crate::lang::t("Every Control Is Shown") } else { crate::lang::t("Add a Control") };
             pen.loose(title, D2D_RECT_F { left: (SIDE + 2.0) * s, top: add_y + 2.0 * s, right: (W - SIDE) * s, bottom: add_y + (ADD_H - 4.0) * s }, NAME, 0.92)
         })?;
@@ -1578,6 +1617,7 @@ impl Quick {
     pub(super) fn show_win_held(&self, r: D2D_RECT_F, size: (i32, i32)) {
         self.carry.shards.borrow_mut().show(&self.carry.gfx, &self.carry.root, &[]);
         let _ = self.carry.sprite.SetOpacity(1.0);
+        let _ = self.carry.root.SetIsVisible(true);
         self.carry.place(self.carry_at(r), size);
         *self.held_drawn.borrow_mut() = Some(Held { size: (r.right - r.left, r.bottom - r.top) });
     }
@@ -1622,6 +1662,7 @@ impl Quick {
         self.carry.root.SetOffset(windows::Foundation::Numerics::Vector3 { X: 0.0, Y: 0.0, Z: 0.0 })?;
         self.carry.shards.borrow_mut().show(&self.carry.gfx, &self.carry.root, &pieces);
         self.carry.sprite.SetOpacity(1.0)?;
+        self.carry.root.SetIsVisible(true)?;
         self.carry.place(self.carry_at(r), (w as i32, h as i32));
         *self.held_drawn.borrow_mut() = Some(Held { size: (r.right - r.left, r.bottom - r.top) });
         Ok(())
@@ -1648,7 +1689,10 @@ impl Quick {
 
     pub(super) fn hide_held(&self) {
         if self.held_drawn.borrow_mut().take().is_some() {
-            self.carry.hide();
+            // Off the screen together with the panel's own picture of it coming on: a window
+            // hides at once, and the control would be nowhere until that picture shows.
+            let _ = self.carry.root.SetIsVisible(false);
+            unsafe { SetTimer(self.hwnd, super::TIMER_CARRY, 150, None) };
         }
     }
 

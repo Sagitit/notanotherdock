@@ -641,6 +641,12 @@ fn title(collection: &str) -> String {
     }
 }
 
+/// What the list under the new ones holds: everything else.
+fn below(mut all: Vec<String>, new: &[String]) -> Vec<String> {
+    all.retain(|id| !new.contains(id));
+    all
+}
+
 pub fn page() -> Page {
     let s = store();
     let mut tabs: Vec<(String, String)> = vec![("".into(), crate::lang::t("All").into()), ("saved".into(), crate::lang::t("Saved").into())];
@@ -674,8 +680,11 @@ pub fn page() -> Page {
     } else {
         Some((crate::lang::t("Afterimage couldn't be reached"), crate::lang::t("Check the internet connection, then open this page again")))
     };
+    // (The new ones have their own section at the top of "All", and aren't said again below it.)
+    let new = if s.tab.is_empty() { new_ids(&s) } else { Vec::new() };
+    let shown = below(shown, &new);
     Page {
-        new: if s.tab.is_empty() { new_ids(&s) } else { Vec::new() },
+        new,
         shown,
         tabs,
         tab: s.tab.clone(),
@@ -1673,6 +1682,14 @@ mod tests {
         let (a, b) = (lay(pic, tall, every, Fit::Across, (0.5, 0.5)).0, lay(pic, wide, every, Fit::Across, (0.5, 0.5)).0);
         assert_eq!((a[2], a[3]), (b[2], b[3]));
         assert_eq!(a[0] - b[0], 1080.0);
+    }
+
+    #[test]
+    fn a_new_wallpaper_is_on_the_page_once() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(below(ids(&["a", "b", "c"]), &ids(&["b"])), ids(&["a", "c"]));
+        assert_eq!(below(ids(&["a", "b"]), &ids(&[])), ids(&["a", "b"]));
+        assert!(below(ids(&["a"]), &ids(&["a"])).is_empty());
     }
 
     #[test]

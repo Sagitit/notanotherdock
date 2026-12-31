@@ -376,11 +376,11 @@ fn glass_looks(cfg: &Config) -> [crate::lens::Look; crate::material::PARTS] {
     crate::material::Part::ALL.map(|part| {
         if glass.liquid {
             let m = crate::material::of(part, cfg);
-            crate::lens::Look { blur: m.blur, vivid: m.vivid, bend: m.bend, dim: m.dim, milk: m.milk, light: glass.light, panels_light: !crate::settings::panel_dark() }
+            crate::lens::Look { blur: m.blur, vivid: m.vivid, bend: m.bend, dim: m.dim, mist: m.mist, milk: m.milk, light: glass.light, panels_light: !crate::settings::panel_dark() }
         } else {
             // The other glass that draws its own blur: flat, with no shade of its own.
             let blur = if glass.grain { ACRYLIC_BLUR } else { STEADY_BLUR };
-            crate::lens::Look { blur, vivid: STEADY_VIVID, bend: 0.0, dim: 0.0, milk: 0.0, light: false, panels_light: false }
+            crate::lens::Look { blur, vivid: STEADY_VIVID, bend: 0.0, dim: 0.0, mist: 0.0, milk: 0.0, light: false, panels_light: false }
         }
     })
 }

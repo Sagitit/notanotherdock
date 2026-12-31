@@ -1,6 +1,6 @@
 // Liquid glass's lens (see lens.rs): one piece of glass at rest, drawn from the picture of the
 // screen behind it. Its edge is the rounded bevel of a thick slab: the light there is bent, so the
-// rim shows what lies just outside the glass, squeezed together, and lines behind it turn sharply.
+// rim shows what lies further in, and lines behind it run up to the edge and turn back there.
 // The middle is a soft frost of what is straight behind.
 
 Texture2D sharp : register(t0);
@@ -124,7 +124,8 @@ float4 lens(Screen i) : SV_Target
     else
     for (int k = 0; k < 3; k++)
     {
-        float2 from = p + n * shift * spread[k];
+        // (Inwards, as in slab.rs, and never past the middle.)
+        float2 from = p - n * min(shift * spread[k], max(min(half_.x, half_.y) - depth, 0.0));
         // (Flipped on screen: read what's behind where each spot will show.)
         if (clear.z > 0.5)
             from.x = 2.0 * mid.x - from.x;
@@ -135,7 +136,7 @@ float4 lens(Screen i) : SV_Target
     }
     col = saturate_colour(col, tone.x);
 
-    // The same shade as the live copy (`liquid::shade_table`). White words stay readable on dark
+    // White words stay readable on dark
     // glass: what's bright behind is turned down, colours kept.
     col *= 1.0 - tone.y * smoothstep(0.55, 0.92, dot(col, float3(0.2126, 0.7152, 0.0722)));
     // Light glass lifts what's dark, for dark words, and is milky.
@@ -145,11 +146,10 @@ float4 lens(Screen i) : SV_Target
         col = lerp(col, float3(0.97, 0.97, 0.985), tone.z);
     }
 
-    // Light gathered along the edge, from the top left and, fainter, from the far side, in the
+    // Light gathered along the edge, from above and, much fainter, from below, in the
     // colour of what's behind.
-    float facing = dot(n, float2(-0.64, -0.77));
-    float lit = facing > 0.0 ? facing * facing : 0.7 * facing * facing;
-    float glow = exp(-depth / (4.0 * s)) * (0.25 + 0.75 * lit);
+    float lit = n.y < 0.0 ? n.y * n.y : 0.15 * n.y * n.y;
+    float glow = exp(-depth / (3.0 * s)) * (0.25 + 0.75 * lit);
     float3 bright = saturate(saturate_colour(col, 1.15) * 1.2 + 0.3);
     col = lerp(col, bright, saturate(glow * tone.w));
 
