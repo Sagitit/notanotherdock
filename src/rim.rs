@@ -1,6 +1,6 @@
 //! The light on the edge of liquid glass, drawn once as a small picture that stretches to any
 //! piece (a nine-grid): how much light each spot gets follows the way the edge faces there, as on
-//! a thick slab lit from above, with an answer from below; at the sides the line all but goes.
+//! a thick slab lit from above, with an answer from below; at the sides the line is thin and faint.
 //!
 //! - a crisp bright line at the edge where it's lit;
 //! - a thin dark line at the sides, which keeps the shape clear there;
@@ -13,7 +13,7 @@ use windows::Win32::Foundation::E_INVALIDARG;
 use windows::core::*;
 
 /// What an edge facing sideways still catches.
-const SPLAY: f32 = 0.05;
+const SPLAY: f32 = 0.3;
 /// How strong the answer from below is, against the light from above.
 const BACK: f32 = 0.85;
 /// The dark line at the sides.
@@ -249,13 +249,13 @@ mod tests {
 
     #[test]
     fn the_edge_is_lit_from_above_with_an_answer_from_below_and_dark_at_the_sides() {
-        assert!(facing(-1.0) > facing(1.0) && facing(1.0) > 4.0 * facing(0.0));
+        assert!(facing(-1.0) > facing(1.0) && facing(1.0) > 2.0 * facing(0.0));
         let (px, side, k) = pixels(20.0, 1.0, 0.6);
         let mid = k as u32;
         let (top, bottom, left, right) = (at(&px, side, mid, 0), at(&px, side, mid, side - 1), at(&px, side, 0, mid), at(&px, side, side - 1, mid));
-        // Bright lines above and below, and two sides alike that are darker than they're bright.
+        // Bright lines above and below, and two sides alike, fainter and with a dark line in them.
         assert!(top[0] > bottom[0] && bottom[0] > 100, "{top:?} {bottom:?}");
-        assert!(left == right && left[3] > 2 * left[0] && left[0] < 20, "{left:?} {right:?}");
+        assert!(left == right && left[3] > left[0] + 20 && left[0] < bottom[0] / 2, "{left:?} {right:?}");
         // The light is a thin line.
         assert!(at(&px, side, mid, 3)[3] == 0);
     }

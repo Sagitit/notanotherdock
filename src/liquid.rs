@@ -423,7 +423,7 @@ fn the_live_copy_is_shaded_as_the_lens_is() {
     // Dark glass has a body of its own over black, and white behind it stays dark enough for white
     // words; brighter behind is never darker in the glass.
     let misty = |i: usize| { let v = i as f32 / 16.0 * dark[i]; v + (MIST_GREY - v) * look.mist };
-    assert!((tone_table(&look, false, 0)[0] - misty(0)).abs() < 1e-5 && misty(0) > 0.15 && misty(16) < 0.8);
+    assert!((tone_table(&look, false, 0)[0] - misty(0)).abs() < 1e-5 && misty(0) > 0.04 && misty(16) < 0.8);
     assert!((1..17).all(|i| misty(i) >= misty(i - 1) - 0.01));
     assert!(tone_table(&crate::lens::Look { mist: 0.0, ..look }, false, 0)[0] == 0.0);
     // (A matrix with no colour left in it gives how bright a spot is.)

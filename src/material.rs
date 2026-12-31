@@ -78,12 +78,12 @@ impl Part {
 const FROST: f32 = 2.0;
 /// How much of what's behind, when bright, dark glass takes off so white words and pictures read.
 const DIM: f32 = 0.24;
-/// How much soft grey dark glass mixes into what's behind: it takes the edge off the bright and
-/// lifts the black, so the glass has a body of its own instead of showing things as a mirror does.
-const MIST: f32 = 0.24;
-/// How milky light glass is, under dark words: white enough to stand out as bright glass on what's
-/// bright or colourful already.
-const MILK: f32 = 0.32;
+/// How much soft grey dark glass mixes into what's behind: a touch, so that it has a body of its
+/// own over black. (More of it, and the glass turns to frosted plastic: the colours go.)
+const MIST: f32 = 0.06;
+/// How milky light glass is, under dark words: white enough to stand out as bright glass, clear enough
+/// to keep the colours behind it.
+const MILK: f32 = 0.24;
 /// What small words add to the dock's tint (of 255) on pop-ups: about a tenth.
 const WORDS_TINT: u8 = 26;
 
