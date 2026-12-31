@@ -350,7 +350,7 @@ impl Effects {
     /// Sets the steps to `look`, for light or dark glass.
     fn set(&self, look: &crate::lens::Look, light: bool, s: f32) -> Result<()> {
         set_f32(&self.blur, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, look.blur * s)?;
-        let matrix = saturation(look.vivid);
+        let matrix = saturation(look.vivid * if light { crate::material::LIGHT_VIVID } else { 1.0 });
         let bytes: Vec<u8> = matrix.iter().flat_map(|v| v.to_le_bytes()).collect();
         unsafe {
             self.vivid.SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_5X4, &bytes)?;

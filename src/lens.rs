@@ -33,7 +33,7 @@ pub struct Look {
 
 impl Default for Look {
     fn default() -> Look {
-        Look { blur: 1.6, vivid: 1.6, bend: 24.0, dim: 0.24, mist: 0.06, milk: 0.24, light: false, panels_light: false }
+        Look { blur: 1.6, vivid: 1.6, bend: 24.0, dim: 0.24, mist: 0.06, milk: 0.17, light: false, panels_light: false }
     }
 }
 

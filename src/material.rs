@@ -83,7 +83,9 @@ const DIM: f32 = 0.24;
 const MIST: f32 = 0.06;
 /// How milky light glass is, under dark words: white enough to stand out as bright glass, clear enough
 /// to keep the colours behind it.
-const MILK: f32 = 0.24;
+const MILK: f32 = 0.17;
+/// How much stronger the colours are in light glass: the white in it takes that much off again.
+pub const LIGHT_VIVID: f32 = 1.3;
 /// What small words add to the dock's tint (of 255) on pop-ups: about a tenth.
 const WORDS_TINT: u8 = 26;
 
