@@ -3,7 +3,7 @@
 //! a thick slab lit from above, with an answer from below; at the sides the line is thin and faint.
 //!
 //! - a crisp bright line at the edge where it's lit;
-//! - a thin dark line at the sides, which keeps the shape clear there;
+//! - a thin dark line at the sides, which keeps the shape clear there (all round on light glass);
 //! - a soft glow further in (`sheen`).
 
 use crate::gfx::Gfx;
@@ -18,6 +18,8 @@ const SPLAY: f32 = 0.3;
 const BACK: f32 = 0.85;
 /// The dark line at the sides.
 const HAIR: f32 = 0.25;
+/// The fine dark line all round light glass: white alone doesn't show there. The light lies inside it.
+const OUTLINE: f32 = 0.2;
 
 /// The light an edge catches whose way out of the glass goes down by `y` (of a unit vector;
 /// negative: up), `SPLAY` to 1.
@@ -27,7 +29,7 @@ fn facing(y: f32) -> f32 {
 
 /// The picture for corners `radius` round at display scale `s`, lit as brightly as `rim` (0 to 1):
 /// premultiplied BGRA, `side` pixels square, and the nine-grid's inset.
-fn pixels(radius: f32, s: f32, rim: f32) -> (Vec<u8>, u32, f32) {
+fn pixels(radius: f32, s: f32, rim: f32, light: bool) -> (Vec<u8>, u32, f32) {
     let r = radius.max(0.0);
     let k = r.ceil().max(1.0) + 1.0;
     let side = 2 * k as u32 + 1;
@@ -46,8 +48,13 @@ fn pixels(radius: f32, s: f32, rim: f32) -> (Vec<u8>, u32, f32) {
             continue;
         }
         let lit = facing(ny);
-        let white = (rim * lit * (inside - cover(d + line)).max(0.0)).clamp(0.0, 1.0);
-        let dark = HAIR * (inside - cover(d + hair)).max(0.0) * (1.0 - lit) * rim.min(0.6) / 0.6;
+        let outer = (inside - cover(d + hair)).max(0.0) * rim.min(0.6) / 0.6;
+        let (white, dark) = if light {
+            (rim * lit * (cover(d + hair) - cover(d + hair + line)).max(0.0), OUTLINE * outer)
+        } else {
+            (rim * lit * (inside - cover(d + line)).max(0.0), HAIR * outer * (1.0 - lit))
+        };
+        let white = white.clamp(0.0, 1.0);
         let alpha = white + dark * (1.0 - white);
         let byte = |v: f32| (v * 255.0).round() as u8;
         px.copy_from_slice(&[byte(white), byte(white), byte(white), byte(alpha)]);
@@ -55,8 +62,8 @@ fn pixels(radius: f32, s: f32, rim: f32) -> (Vec<u8>, u32, f32) {
     (out, side, k)
 }
 
-fn brush(gfx: &Gfx, r: f32, s: f32, rim: f32) -> Result<CompositionNineGridBrush> {
-    let (px, side, inset) = pixels(r, s, rim);
+fn brush(gfx: &Gfx, r: f32, s: f32, rim: f32, light: bool) -> Result<CompositionNineGridBrush> {
+    let (px, side, inset) = pixels(r, s, rim, light);
     if side > 4096 {
         return Err(E_INVALIDARG.into());
     }
@@ -74,11 +81,11 @@ fn brush(gfx: &Gfx, r: f32, s: f32, rim: f32) -> Result<CompositionNineGridBrush
 
 /// Lights the edge of a piece of liquid glass with corners `r` round: one layer over `on`, which
 /// follows its size. `each` gets the brush (to have its corners follow a growing panel).
-pub fn lit_edge(gfx: &Gfx, on: &VisualCollection, r: f32, s: f32, rim: f32, each: &dyn Fn(&CompositionNineGridBrush)) -> Result<Vec<SpriteVisual>> {
+pub fn lit_edge(gfx: &Gfx, on: &VisualCollection, r: f32, s: f32, (rim, light): (f32, bool), each: &dyn Fn(&CompositionNineGridBrush)) -> Result<Vec<SpriteVisual>> {
     if rim <= 0.0 {
         return Ok(Vec::new());
     }
-    let nine = brush(gfx, r, s, rim.min(1.0))?;
+    let nine = brush(gfx, r, s, rim.min(1.0), light)?;
     each(&nine);
     let layer = gfx.compositor.CreateSpriteVisual()?;
     layer.SetBrush(&nine)?;
@@ -250,7 +257,7 @@ mod tests {
     #[test]
     fn the_edge_is_lit_from_above_with_an_answer_from_below_and_dark_at_the_sides() {
         assert!(facing(-1.0) > facing(1.0) && facing(1.0) > 2.0 * facing(0.0));
-        let (px, side, k) = pixels(20.0, 1.0, 0.6);
+        let (px, side, k) = pixels(20.0, 1.0, 0.6, false);
         let mid = k as u32;
         let (top, bottom, left, right) = (at(&px, side, mid, 0), at(&px, side, mid, side - 1), at(&px, side, 0, mid), at(&px, side, side - 1, mid));
         // Bright lines above and below, and two sides alike, fainter and with a dark line in them.
@@ -258,15 +265,24 @@ mod tests {
         assert!(left == right && left[3] > left[0] + 20 && left[0] < bottom[0] / 2, "{left:?} {right:?}");
         // The light is a thin line.
         assert!(at(&px, side, mid, 3)[3] == 0);
+        // Light glass: a dark line all round, the light just inside it.
+        let (px, side, _) = pixels(20.0, 1.0, 0.6, true);
+        for (x, y) in [(mid, 0), (mid, side - 1), (0, mid), (side - 1, mid)] {
+            let p = at(&px, side, x, y);
+            assert!(p[0] < 20 && p[3] > 35, "{p:?}");
+        }
+        assert!(at(&px, side, mid, 1)[0] > 100 && at(&px, side, mid, 4)[3] == 0);
     }
 
     #[test]
     fn the_stretched_middle_is_empty_and_colours_are_premultiplied() {
         for (r, s) in [(0.0, 1.0), (1.0, 1.0), (6.0, 1.5), (27.0, 2.0)] {
-            let (px, side, k) = pixels(r, s, 1.0);
-            assert_eq!(px.len() as u32, side * side * 4);
-            assert_eq!(at(&px, side, k as u32, k as u32)[3], 0, "radius {r} at {s}");
-            assert!(px.chunks_exact(4).all(|p| p[0] <= p[3]));
+            for light in [false, true] {
+                let (px, side, k) = pixels(r, s, 1.0, light);
+                assert_eq!(px.len() as u32, side * side * 4);
+                assert_eq!(at(&px, side, k as u32, k as u32)[3], 0, "radius {r} at {s}");
+                assert!(px.chunks_exact(4).all(|p| p[0] <= p[3]));
+            }
         }
     }
 }

@@ -302,7 +302,7 @@ impl Dock {
     fn light_edge(&self, on: &ContainerVisual, plate: &ContainerVisual, r: f32, s: f32, follow: bool) -> Result<()> {
         let material = crate::material::of(crate::material::Part::Dock, &self.cfg);
         let rim = material.rim / 100.0;
-        crate::rim::lit_edge(&self.gfx, &on.Children()?, r, s, rim, &|_| {})?;
+        crate::rim::lit_edge(&self.gfx, &on.Children()?, r, s, (rim, self.cfg.glass().light), &|_| {})?;
         let Some(g) = self.visuals.g.as_ref().filter(|_| follow && material.follow && rim > 0.0 && !self.cfg.animation.reduce_motion) else { return Ok(()) };
         let c = &self.gfx.compositor;
         let reach = self.metrics().plate_h;

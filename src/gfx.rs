@@ -3860,7 +3860,7 @@ impl Rounded {
         }
         if liquid {
             // (Sized by this panel's own scale: `thick`.)
-            self.border = crate::rim::lit_edge(gfx, &panel.Children()?, r, thick, material.rim / 100.0, &follow)?;
+            self.border = crate::rim::lit_edge(gfx, &panel.Children()?, r, thick, (material.rim / 100.0, !crate::settings::popup_dark()), &follow)?;
             if let Some(body) = under {
                 self.border.push(crate::rim::sheen(gfx, &panel.Children()?, &body, r, scale, &follow)?);
             }
@@ -3921,8 +3921,8 @@ pub struct Shards {
     root: ContainerVisual,
     made: Vec<MadeShard>,
     /// What the pieces were made with: the screen copy, the edge's bend and light, the scale, and
-    /// whether they're solid.
-    look: (usize, u32, u32, u32, bool),
+    /// whether they're solid and light.
+    look: (usize, u32, u32, u32, bool, bool),
     area: Option<std::rc::Rc<crate::liquid::Area>>,
 }
 
@@ -3963,7 +3963,7 @@ impl Shards {
             crate::liquid::refresh();
         }
         let material = crate::material::of(crate::material::Part::of(gfx.hwnd), cfg);
-        let look = (self.area.as_ref().map_or(0, |a| std::rc::Rc::as_ptr(a) as usize), material.bend.to_bits(), material.rim.to_bits(), s.to_bits(), crate::access::opaque());
+        let look = (self.area.as_ref().map_or(0, |a| std::rc::Rc::as_ptr(a) as usize), material.bend.to_bits(), material.rim.to_bits(), s.to_bits(), crate::access::opaque(), !crate::settings::popup_dark());
         if look != self.look {
             self.look = look;
             self.clear();
@@ -4092,7 +4092,7 @@ impl Shards {
         }
         // Its lit edge (see `rim`).
         let rim = f32::from_bits(self.look.2) / 100.0;
-        crate::rim::lit_edge(gfx, &kids, r, s, rim, &|_| {})?;
+        crate::rim::lit_edge(gfx, &kids, r, s, (rim, self.look.5), &|_| {})?;
         // (Not yet as asked: `show` sets the rest.)
         Ok(MadeShard { holder, tint, shown: Shard { alpha: -1.0, ..*piece } })
     }
