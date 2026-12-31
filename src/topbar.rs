@@ -63,6 +63,8 @@ const SKY_MS: u32 = 100;
 const TIMER_MATCH: usize = 4;
 /// Windows' own maximize and restore take about this long.
 const SETTLE_MS: u32 = 320;
+/// The wait when another window was already matched.
+const SWITCH_MS: u32 = 120;
 /// The fade from one window's colours to the next.
 const MATCH_MS: u32 = 250;
 
@@ -563,6 +565,8 @@ struct Bar {
     hidden_by: Vec<(i32, i32)>,
     /// Waiting for a new window to stop moving.
     settling: bool,
+    /// Not read twice yet: its picture may still have been arriving the first time.
+    new_window: bool,
     asked: Option<std::time::Instant>,
     reader: crate::barmatch::Reader,
 }
@@ -969,6 +973,7 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
         colours: None,
         hidden_by: Vec::new(),
         settling: false,
+        new_window: false,
         asked: None,
         reader: Default::default(),
     };
@@ -1105,8 +1110,10 @@ impl Bar {
                 self.hidden_by = covered;
                 if self.wanted != Some(window) {
                     self.wanted = Some(window);
-                    self.settling = true;
-                    unsafe { SetTimer(self.hwnd, TIMER_MATCH, SETTLE_MS, None) };
+                    (self.settling, self.new_window) = (true, true);
+                    // (From one maximized window to the next, nothing moves: sooner.)
+                    let wait = if self.colours.is_some() { SWITCH_MS } else { SETTLE_MS };
+                    unsafe { SetTimer(self.hwnd, TIMER_MATCH, wait, None) };
                 } else if !self.settling && self.asked.is_none_or(|t| t.elapsed().as_millis() >= 250) {
                     self.read();
                 }
@@ -1139,7 +1146,9 @@ impl Bar {
         if crate::gfx::is_mirrored(self.hwnd) {
             colours.reverse();
         }
-        let first = self.colours.is_none();
+        if std::mem::take(&mut self.new_window) {
+            unsafe { SetTimer(self.hwnd, TIMER_MATCH, SETTLE_MS, None) };
+        }
         if self.colours.as_ref().is_some_and(|now| crate::barmatch::apart(now, &colours) <= 2) {
             return;
         }
@@ -1150,10 +1159,6 @@ impl Bar {
         self.colours = Some(colours);
         self.frosted();
         self.refresh();
-        // Its picture may still have been arriving.
-        if first {
-            unsafe { SetTimer(self.hwnd, TIMER_MATCH, SETTLE_MS, None) };
-        }
     }
 
     /// The matched background in `colours`, fading in over the last one.
