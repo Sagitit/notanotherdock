@@ -1252,6 +1252,16 @@ impl Quick {
         self.arranged.places = places;
     }
 
+    /// The tiles shown, in this order. (Those this PC can't show keep their turn.)
+    fn reorder(&mut self, shown: Vec<Tile>) {
+        let mut order = shown.into_iter();
+        for i in 0..self.tiles.len() {
+            if self.tile_available(self.tiles[i]) {
+                self.tiles[i] = order.next().unwrap_or(self.tiles[i]);
+            }
+        }
+    }
+
     /// Gives every button the size it has now, so that it keeps it whatever moves.
     fn freeze_sizes(&mut self) {
         let now: Vec<(Item, Size)> = self.items();
@@ -1901,14 +1911,7 @@ impl Quick {
         if to != from {
             shown.remove(from);
             shown.insert(to, dragged);
-            self.move_tiles(|q| {
-                let mut order = shown.into_iter();
-                for i in 0..q.tiles.len() {
-                    if q.tile_available(q.tiles[i]) {
-                        q.tiles[i] = order.next().unwrap_or(q.tiles[i]);
-                    }
-                }
-            });
+            self.move_tiles(|q| q.reorder(shown));
         } else {
             self.draw();
         }
@@ -2003,13 +2006,16 @@ impl Quick {
         let Some(held) = self.resizing else { return false };
         if !self.soft {
             self.dropped = Some((held.item, self.scaled(held.win_rect())));
+            let size = held.win_size(None);
+            let order = self.order_around(held, size);
             self.move_tiles(|q| {
                 q.resizing = None;
                 q.clear_preview();
+                q.reorder(order);
                 q.hover = None;
                 q.pressed = None;
                 q.returning = Some(held.item);
-                q.set_size(held.item, held.win_size(None));
+                q.set_size(held.item, size);
             });
             self.keep();
             return true;

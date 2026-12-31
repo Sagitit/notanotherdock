@@ -22,6 +22,13 @@ fn grid(items: &[(Item, Size)], pin: Option<(usize, usize, usize)>) -> Vec<(Item
     soft::pack_columns::<3>(&sizes, &[], pin).into_iter().zip(items).map(|(p, &(item, size))| (item, cell(p, size), size)).collect()
 }
 
+/// `items` in the order they read while `pin` is held.
+fn as_read(items: &[(Item, Size)], pin: (usize, usize, usize)) -> Vec<(Item, Size)> {
+    let mut all = grid(items, Some(pin));
+    all.sort_by_key(|x| (position(x.1).1, position(x.1).0));
+    all.into_iter().map(|x| (x.0, x.2)).collect()
+}
+
 /// Windows mirrors both the surface and mouse messages. Only screen coordinates need turning.
 pub(super) fn screen_x(panel: RECT, x: f32, rtl: bool) -> f32 {
     if rtl { panel.right as f32 - x } else { panel.left as f32 + x }
@@ -92,6 +99,15 @@ impl Quick {
             Some((i, held.col, held.row))
         });
         grid(&items, pin)
+    }
+
+    /// The tiles as they read with the held one still where it is, now `size`: in that order it
+    /// stays there once it's let go of, where it would have hopped to the next row.
+    pub(super) fn order_around(&self, held: Resize, size: Size) -> Vec<Tile> {
+        let mut items: Vec<_> = self.visible_tiles().map(|(_, t)| (Item::Tile(t), self.win_sizes.get(t))).collect();
+        let Some(i) = items.iter().position(|x| x.0 == held.item) else { return self.visible_tiles().map(|x| x.1).collect() };
+        items[i].1 = size;
+        as_read(&items, (i, held.col, held.row)).into_iter().filter_map(|x| if let Item::Tile(t) = x.0 { Some(t) } else { None }).collect()
     }
 
     /// A wide button may not fit where a small one was. Compare the places it
@@ -232,6 +248,22 @@ mod tests {
         assert!(partial > 0.0 && partial < 1.0);
         assert_eq!(opacity(STEP), 0.0);
         assert_eq!(uncovered(Some((grip.item, grip.win_rect())), Some(grip.item), grip.start), 1.0);
+    }
+
+    #[test]
+    fn a_resized_button_stays_where_it_was_let_go_of() {
+        let items: Vec<_> = crate::tiles::ALL.iter().take(7).map(|&t| (Item::Tile(t), Small)).collect();
+        for i in 0..items.len() {
+            for size in [Medium, Large] {
+                let mut items = items.clone();
+                items[i].1 = size;
+                let pin = (i, i % 3, i / 3);
+                let shown = grid(&items, Some(pin));
+                for (item, r, _) in grid(&as_read(&items, pin), None) {
+                    assert_eq!(shown.iter().find(|x| x.0 == item).map(|x| x.1), Some(r), "{i} {size:?}");
+                }
+            }
+        }
     }
 
     #[test]
