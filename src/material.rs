@@ -81,8 +81,9 @@ const DIM: f32 = 0.24;
 /// How much soft grey dark glass mixes into what's behind: it takes the edge off the bright and
 /// lifts the black, so the glass has a body of its own instead of showing things as a mirror does.
 const MIST: f32 = 0.24;
-/// How milky light glass is, under dark words.
-const MILK: f32 = 0.18;
+/// How milky light glass is, under dark words: white enough to stand out as bright glass on what's
+/// bright or colourful already.
+const MILK: f32 = 0.32;
 /// What small words add to the dock's tint (of 255) on pop-ups: about a tenth.
 const WORDS_TINT: u8 = 26;
 

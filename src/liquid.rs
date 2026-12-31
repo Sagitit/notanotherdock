@@ -393,7 +393,7 @@ const MIST_GREY: f32 = 0.77;
 /// The curve each channel goes through after that: light glass lifts what's dark and is milky,
 /// dark glass is misty.
 fn tone_table(look: &crate::lens::Look, light: bool, channel: usize) -> [f32; 17] {
-    let milk = [0.97, 0.97, 0.985][channel];
+    let milk = [0.985, 0.985, 0.995][channel];
     std::array::from_fn(|i| {
         let v = i as f32 / 16.0;
         if light && look.milk > 0.0 {

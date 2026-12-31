@@ -4139,7 +4139,7 @@ pub fn panel_tint_of(part: crate::material::Part, cfg: &crate::config::Config, d
         // (what keeps the text readable is the copy behind them, see `liquid::lift_table`).
         let a = if crate::access::opaque() { 255 } else { LIGHT_PANEL.A };
         let thin = ((material.tint * 2.55).round() as u8).saturating_add(material.extra_tint);
-        return if look.liquid { Color { A: if crate::access::opaque() { 255 } else { thin }, ..LIGHT_PANEL } } else { Color { A: a, ..LIGHT_PANEL } };
+        return if look.liquid { if crate::access::opaque() { Color { A: 255, ..LIGHT_PANEL } } else { Color { A: thin, R: 252, G: 252, B: 253 } } } else { Color { A: a, ..LIGHT_PANEL } };
     }
     // Liquid glass is the dock's own, with a little more of its tint under small words.
     let words = material.extra_tint;
