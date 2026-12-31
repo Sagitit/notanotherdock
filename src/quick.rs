@@ -8,6 +8,7 @@
 
 mod a11y;
 mod fx;
+mod room;
 mod soft;
 mod windows_grid;
 pub(crate) use soft::Carry;
@@ -65,6 +66,9 @@ const TIMER_HIDE: usize = 1;
 const TIMER_POLL: usize = 2;
 /// Each step of the change into (or out of) choosing tiles.
 const TIMER_EDIT: usize = 3;
+/// A carried control has stayed over a place that's taken.
+const TIMER_AIM: usize = 4;
+const DWELL: u32 = 120;
 /// How long that change takes (ms).
 fn edit_ms() -> f32 {
     crate::motion::msf(420.0, crate::motion::Kind::Popup)
@@ -145,9 +149,15 @@ struct Resize {
     rows: f32,
 }
 
-// Even a smaller preview must leave the sliders in place.
-fn grid_end(soft: bool, held: Option<Resize>, rows: impl FnOnce() -> f32) -> f32 {
-    let rows = held.map_or_else(rows, |h| h.rows);
+/// Everything as it was when a control was taken in hand (the soft look): the others make room
+/// from there at every move, so they're back in their places once it's out of their way.
+struct Before {
+    items: Vec<(Item, soft::Spot)>,
+    rows: f32,
+}
+
+/// Where the controls end, `rows` tall.
+fn grid_end(soft: bool, rows: f32) -> f32 {
     if soft { soft::TOP + rows * soft::STEP - 4.0 } else { TILE_Y + rows * PITCH }
 }
 
@@ -698,6 +708,7 @@ struct Quick {
     /// (Soft look.) The sizes chosen, and where what's playing is.
     arranged: crate::tiles::Layout,
     win_sizes: crate::tiles::WindowsSizes,
+    before: Option<Before>,
     // The neighbours make room without changing the saved size.
     preview: Option<Size>,
     pull_pending: Cell<bool>,
@@ -785,6 +796,8 @@ struct Quick {
     /// far from their place the sliders set out (DIPs).
     hold: f32,
     low_from: f32,
+    /// And how far from theirs the empty places do (pixels).
+    slid: f32,
     /// It opens down, from the bar along the top.
     down: bool,
 }
@@ -819,8 +832,9 @@ impl Opts {
 #[derive(Clone, Copy)]
 struct Drag {
     item: Item,
-    /// (Soft look.) What it's over and has already changed places with.
-    over: Option<Item>,
+    /// (Soft look.) The place it's over. The others make room there: at once if it's free, else
+    /// once it has stayed for [`DWELL`], so that what it only passes over keeps still.
+    aim: soft::Place,
     /// Where the mouse went down, and where on the tile.
     down: (f32, f32),
     grab: (f32, f32),
@@ -911,7 +925,7 @@ pub fn close() {
             }
         }
         // Tiles on the move stop where they're going; one being dragged is dropped in place.
-        if c.drag.take().is_some_and(|d| d.started) || c.resizing.take().is_some() {
+        if c.let_go() {
             c.keep();
         }
         c.clear_preview();
@@ -1002,6 +1016,7 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
         c.arranged = crate::tiles::Layout::load();
         c.win_sizes = crate::tiles::WindowsSizes::load();
         c.resizing = None;
+        c.before = None;
         c.moves_on.get_mut().clear();
         c.shown.get_mut().clear();
         c.editing = false;
@@ -1116,6 +1131,7 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
             pull_pending: Cell::new(false),
             ignore_release: false,
             resizing: None,
+            before: None,
             settling: false,
             menu_item: None,
             moves_on: RefCell::default(),
@@ -1160,6 +1176,7 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
             recent: None,
             hold: 0.0,
             low_from: 0.0,
+            slid: 0.0,
             down: false,
         })
     }
@@ -1222,8 +1239,11 @@ impl Quick {
         self.placed().into_iter().map(|x| (x.0, at(x.1.left, first.left), at(x.1.top, first.top))).collect()
     }
 
-    /// Keeps everything at `places`, in the order it reads there.
-    fn settle(&mut self, mut places: Vec<(Item, usize, usize)>) {
+    /// Keeps everything where it's laid, less the rows left empty, in the order it reads there.
+    fn settle(&mut self, laid: Vec<(Item, soft::Spot)>) {
+        let mut spots: Vec<_> = laid.iter().map(|x| x.1).collect();
+        soft::close_rows(&mut spots);
+        let mut places: Vec<_> = laid.iter().zip(spots).map(|(x, ((col, row), _))| (x.0, col, row)).collect();
         places.sort_by_key(|x| (x.2, x.1));
         // (Buttons this PC can't show keep their turn.)
         let mut shown = places.iter().map(|x| x.0);
@@ -1252,9 +1272,76 @@ impl Quick {
     }
 
     fn take_away(&mut self, item: Item) {
+        let mut laid = if self.soft { self.laid() } else { Vec::new() };
         let mut order = self.order();
         order.retain(|&x| x != item);
         self.set_order(order);
+        if let Some(gone) = laid.iter().position(|x| x.0 == item) {
+            let mut spots: Vec<_> = laid.iter().map(|x| x.1).collect();
+            soft::remove(&mut spots, gone);
+            laid.remove(gone);
+            self.settle(laid.into_iter().zip(spots).map(|(x, spot)| (x.0, spot)).collect());
+        }
+    }
+
+    /// (Soft look.) Everything shown, where it is.
+    fn laid(&self) -> Vec<(Item, soft::Spot)> {
+        let sizes = self.items();
+        self.places().into_iter().filter_map(|(item, col, row)| Some((item, ((col, row), sizes.iter().find(|x| x.0 == item)?.1)))).collect()
+    }
+
+    /// (Soft look.) Lays the controls out by `change`, which gets where they all were before
+    /// `item` was taken in hand, and which of them it is.
+    fn relaid(&self, item: Item, change: impl FnOnce(&[soft::Spot], usize) -> Vec<soft::Spot>) -> Vec<(Item, soft::Spot)> {
+        let mut laid = self.before.as_ref().map_or_else(|| self.laid(), |b| b.items.clone());
+        // (One this PC stopped showing meanwhile is in nobody's way.)
+        laid.retain(|x| !matches!(x.0, Item::Tile(tile) if !self.tile_available(tile)));
+        let Some(i) = laid.iter().position(|x| x.0 == item) else { return laid };
+        let spots: Vec<_> = laid.iter().map(|x| x.1).collect();
+        laid.iter().map(|x| x.0).zip(change(&spots, i)).collect()
+    }
+
+    /// (Soft look.) A control is taken in hand: the others make room from how it all is now.
+    fn take_in_hand(&mut self) {
+        let (items, rows) = (self.laid(), self.grid_rows());
+        self.show_laid(&items);
+        self.before = Some(Before { items, rows });
+    }
+
+    /// (Soft look.) Shows that layout, without making it the one you chose yet.
+    fn show_laid(&mut self, laid: &[(Item, soft::Spot)]) {
+        self.arranged.places = laid.iter().map(|&(item, ((col, row), _))| (item, col, row)).collect();
+    }
+
+    /// (Soft look.) `item` is `size` from now on: the others make room or close up.
+    fn resize_now(&mut self, item: Item, size: Size) {
+        let laid = self.relaid(item, |all, i| soft::resize(all, i, size));
+        self.arranged.set(item, size);
+        self.before = None;
+        self.settle(laid);
+    }
+
+    /// (Soft look.) `item` is at `to` from now on.
+    fn move_now(&mut self, item: Item, to: soft::Place) {
+        let laid = self.relaid(item, |all, i| soft::make_room(all, i, (to, all[i].1)));
+        self.before = None;
+        self.settle(laid);
+    }
+
+    /// Lets go of what's held, which stays as it's shown. Whether there was anything.
+    fn let_go(&mut self) -> bool {
+        let held = self.drag.take().is_some_and(|d| d.started) | self.resizing.take().is_some();
+        if self.before.take().is_some() {
+            let laid = self.laid();
+            self.settle(laid);
+        }
+        held
+    }
+
+    /// How many rows the panel is kept for while something's held: it stays where it is until
+    /// that's let go of.
+    fn kept_rows(&self) -> Option<f32> {
+        self.resizing.map(|h| h.rows).or_else(|| self.before.as_ref().map(|b| b.rows))
     }
 
     fn add(&mut self, item: Item) {
@@ -1268,6 +1355,10 @@ impl Quick {
                     self.win_sizes.set(t, Size::Small);
                 }
             }
+        }
+        if self.soft {
+            let laid = self.laid();
+            self.settle(laid);
         }
     }
 
@@ -1293,8 +1384,27 @@ impl Quick {
         if self.soft { self.soft_rows() } else { windows_grid::rows(&self.win_grid()) }
     }
 
+    /// Where the ones to add start: right under the controls, which reach further down while
+    /// something held needs another row.
     fn spares_y(&self) -> f32 {
-        grid_end(self.soft, self.resizing, || self.grid_rows())
+        let rows = self.grid_rows();
+        grid_end(self.soft, self.kept_rows().map_or(rows, |kept| kept.max(rows)))
+    }
+
+    /// Where they start in the panel as it stands. (What moves down meanwhile takes the room of
+    /// the ones to add: the sliders and the panel itself keep still.)
+    fn stands_y(&self) -> f32 {
+        grid_end(self.soft, self.kept_rows().unwrap_or_else(|| self.grid_rows()))
+    }
+
+    /// How much shows of something that ends at `bottom` (window pixels): it's gone before it
+    /// would reach the sliders.
+    fn above_sliders(&self, bottom: f32) -> f32 {
+        if self.sliders.is_empty() || self.edit_anim.is_some() {
+            return 1.0;
+        }
+        let top = (self.sliders_y() + self.head()) * self.s;
+        ((top - bottom) / (8.0 * self.s)).clamp(0.0, 1.0)
     }
 
     fn add_h(&self) -> f32 {
@@ -1308,7 +1418,7 @@ impl Quick {
             let r = self.stage.panel();
             return (r.bottom - r.top) as f32 / self.s - FOOT_H - SLIDER_PAD - self.slider_h() * self.sliders.len() as f32;
         }
-        self.spares_y() + self.add_h() * self.add_open + if self.soft { 4.0 } else { SLIDER_PAD } + self.low_from * (1.0 - self.moved())
+        self.stands_y() + self.add_h() * self.add_open + if self.soft { 4.0 } else { SLIDER_PAD } + self.low_from * (1.0 - self.moved())
     }
 
     fn height(&self) -> f32 {
@@ -1327,7 +1437,7 @@ impl Quick {
     /// How far down everything is drawn (pixels) while the panel is kept taller than it is:
     /// above the dock, what's at the bottom stays put.
     fn lift(&self) -> f32 {
-        if self.hold == 0.0 || self.down || self.resizing.is_some() { 0.0 } else { ((self.hold - self.height()) * self.s).round() }
+        if self.hold == 0.0 || self.down || self.kept_rows().is_some() { 0.0 } else { ((self.hold - self.height()) * self.s).round() }
     }
 
     /// The layers that move as it opens and closes.
@@ -1503,7 +1613,7 @@ impl Quick {
         let from = self.edit_t;
         self.finish_edit();
         self.edit_t = from;
-        if self.drag.take().is_some_and(|d| d.started) | self.resizing.take().is_some() {
+        if self.let_go() {
             self.keep();
         }
         self.clear_preview();
@@ -1553,13 +1663,8 @@ impl Quick {
             self.pull_pending.set(false);
             let size = held.win_size(self.preview);
             if self.preview != Some(size) {
-                let previous = self.preview.replace(size);
-                let fits = held.fits(self.grid_rows());
-                self.preview = previous;
-                if fits {
-                    self.move_tiles(|q| q.preview = Some(size));
-                    return;
-                }
+                self.move_tiles(|q| q.preview = Some(size));
+                return;
             }
             // Coverage changes even when the grid stays put.
             if self.move_anim.is_none() {
@@ -1672,10 +1777,10 @@ impl Quick {
         let (old_h, old_panel, old_scale) = (self.height(), self.stage.panel(), self.s);
         let old_sliders = self.sliders_y();
         self.finish_moves();
-        let was_held = self.resizing.is_some();
+        let was_held = self.kept_rows().is_some();
         change(self);
         crate::liquid::gliding(350);
-        let let_go = was_held && self.resizing.is_none();
+        let let_go = was_held && self.kept_rows().is_none();
         let previewing = !self.soft && self.resizing.is_some();
         if self.skip_glide() {
             self.dropped = None;
@@ -1719,6 +1824,7 @@ impl Quick {
             self.moves.push((dropped.0, D2D_RECT_F { top: r.top + dy, bottom: r.bottom + dy, ..r }));
         }
         self.add_from = Some(add_before + dy);
+        self.slid = dy;
         if self.soft {
             self.move_grows = dy != 0.0;
             if self.move_grows {
@@ -1747,6 +1853,7 @@ impl Quick {
         self.returning = None;
         self.hold = 0.0;
         self.low_from = 0.0;
+        self.slid = 0.0;
         self.add_from = None;
         if std::mem::take(&mut self.move_grows) {
             let _ = self.brush.SetVerticalAlignmentRatio(0.0);
@@ -1780,36 +1887,11 @@ impl Quick {
             return;
         }
         if self.soft {
-            let r = self.drag_rect(&d);
-            let c = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-            // (One change at a time: while controls are still gliding, what's under the held one
-            // isn't where it looks.)
-            if self.move_anim.is_some() {
-                self.place_held();
-                return;
+            if self.before.is_none() {
+                self.take_in_hand();
             }
-            let over = self.placed().into_iter().find(|x| {
-                let q = self.scaled(x.1);
-                c.0 >= q.left && c.0 < q.right && c.1 >= q.top && c.1 < q.bottom
-            }).map(|x| x.0).filter(|&x| x != d.item);
-            if let Some(d) = &mut self.drag {
-                d.over = over;
-            }
-            // Once for each control it's carried onto, so two don't keep changing places.
-            match over.filter(|&x| d.over != Some(x)) {
-                Some(other) => self.move_tiles(|q| {
-                    let mut order = q.order();
-                    if let (Some(from), Some(to)) = (order.iter().position(|&x| x == d.item), order.iter().position(|&x| x == other)) {
-                        let item = order.remove(from);
-                        order.insert(to, item);
-                        q.set_order(order);
-                        // Carried somewhere else, the order says where everything goes.
-                        q.arranged.places.clear();
-                        q.arranged.places = q.places();
-                    }
-                }),
-                None => self.place_held(),
-            }
+            self.aim();
+            self.place_held();
             return;
         }
         let Item::Tile(dragged) = d.item else { return };
@@ -1832,17 +1914,56 @@ impl Quick {
         }
     }
 
+    /// (Soft look.) Finds the place the carried control is over, and has the others make room.
+    fn aim(&mut self) {
+        let (Some(d), Some(before)) = (self.drag.filter(|d| d.started), &self.before) else { return };
+        let Some(i) = before.items.iter().position(|x| x.0 == d.item) else { return };
+        let all: Vec<_> = before.items.iter().map(|x| x.1).collect();
+        let (home, size) = all[i];
+        let to = soft::aim(self.in_places(self.drag_rect(&d)), size, before.rows as usize, d.aim).unwrap_or(home);
+        if to == d.aim {
+            return;
+        }
+        if let Some(d) = &mut self.drag {
+            d.aim = to;
+        }
+        unsafe {
+            if soft::is_free(&all, i, (to, size)) {
+                let _ = KillTimer(self.hwnd, TIMER_AIM);
+                self.carry_over();
+            } else {
+                SetTimer(self.hwnd, TIMER_AIM, DWELL, None);
+            }
+        }
+    }
+
+    /// The others make room at the place the carried control is over.
+    fn carry_over(&mut self) {
+        let Some(d) = self.drag.filter(|d| d.started && self.before.is_some()) else { return };
+        let laid = self.relaid(d.item, |all, i| soft::make_room(all, i, (d.aim, all[i].1)));
+        self.move_tiles(|q| q.show_laid(&laid));
+    }
+
     /// The held tile is let go. Returns true if it was dragged (so it's not a click): it glides
     /// from where it was dropped into its place, and the new order is kept.
     fn drop_tile(&mut self) -> bool {
-        let Some(d) = self.drag.take() else { return false };
+        let Some(d) = self.drag else { return false };
         if !d.started {
+            self.drag = None;
             return false;
         }
-        let dropped = self.drag_rect(&d);
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_AIM);
+        }
+        self.dropped = Some((d.item, self.drag_rect(&d)));
+        self.move_tiles(|q| {
+            q.drag = None;
+            q.returning = Some(d.item);
+            if q.before.is_some() {
+                q.move_now(d.item, d.aim);
+            }
+        });
         self.keep();
-        self.dropped = Some((d.item, dropped));
-        self.move_tiles(|q| q.returning = Some(d.item));
         true
     }
 
@@ -1865,17 +1986,13 @@ impl Quick {
         let now = self.place_of(held.item).1;
         let from = soft::cell((held.col, held.row), Size::Small);
         let size = soft::pulled(held.item, p, (from.left, from.top), held.col, now, soft::ROOM);
-        // (Only as far as they can without another row: nothing under the controls moves
-        // while the corner is held. What it grows over until then makes way under it.)
-        let fits = size != now && {
-            self.arranged.set(held.item, size);
-            let rows = self.soft_rows();
-            self.arranged.set(held.item, now);
-            held.fits(rows)
-        };
-        if fits {
-            // The others make room as it nears the next size.
-            self.move_tiles(|q| q.arranged.set(held.item, size));
+        if size != now {
+            // The others make room as it nears the next size, and come back as it leaves.
+            let laid = self.relaid(held.item, |all, i| soft::resize(all, i, size));
+            self.move_tiles(|q| {
+                q.arranged.set(held.item, size);
+                q.show_laid(&laid);
+            });
         } else if held.pull != pull {
             self.draw();
         }
@@ -1903,11 +2020,9 @@ impl Quick {
         // It glides to its size from where the corner was let go.
         self.dropped = self.tile_rects().into_iter().find(|x| Some(x.0) == self.resizing.map(|r| r.item)).map(|x| (x.0, self.pulled_rect(x.0, x.1)));
         self.move_tiles(|q| {
-            q.arranged.set(held.item, size);
-            let places = q.places();
             q.resizing = None;
             q.settling = true;
-            q.settle(places);
+            q.resize_now(held.item, size);
         });
         self.keep();
         true
@@ -2331,7 +2446,7 @@ impl Quick {
                     let spares = self.spares();
                     cells.extend(spares.iter().enumerate().map(|(i, &t)| (Hit::Spare(i), t)));
                     let ay = self.add_y();
-                    let shows = uncovered(held, None, D2D_RECT_F { left: SIDE * s, top: ay, right: (SIDE + 130.0) * s, bottom: ay + ADD_H * s });
+                    let shows = uncovered(held, None, D2D_RECT_F { left: SIDE * s, top: ay, right: (SIDE + 130.0) * s, bottom: ay + ADD_H * s }).min(self.above_sliders(ay + ADD_H * s));
                     in_add(&mut || faded(shows, &mut || {
                         ctx.FillRectangle(&D2D_RECT_F { left: SIDE * s, top: ay + 4.0 * s, right: (W - SIDE) * s, bottom: ay + 4.0 * s + 1.0 }, &brush(0.1)?);
                         let title = if spares.is_empty() { crate::lang::t("All tiles are shown") } else { crate::lang::t("Add") };
@@ -2372,7 +2487,9 @@ impl Quick {
                         let base = if dark { D2D1_COLOR_F { r: 0.17, g: 0.17, b: 0.18, a: 0.97 } } else { D2D1_COLOR_F { r: 0.95, g: 0.95, b: 0.96, a: 0.97 } };
                         ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: card, radiusX: tile_r + 1.0 * s, radiusY: tile_r + 1.0 * s }, &ctx.CreateSolidColorBrush(&base, None)?);
                     }
-                    let shows = uncovered(held, Some(Item::Tile(tile)), r);
+                    // (And one pushed down goes before it's over the sliders.)
+                    let room = if self.resizing.is_some() || self.returning.is_some() { self.above_sliders(r.bottom + LABEL_H * s) } else { 1.0 };
+                    let shows = uncovered(held, Some(Item::Tile(tile)), r).min(if only.is_some() { 1.0 } else { room });
                     let shown = |draw: &mut dyn FnMut() -> Result<()>| {
                         faded(shows, &mut || if spare { in_add(draw) } else { draw() })
                     };
@@ -2697,6 +2814,9 @@ impl Quick {
                     self.pull_pending.set(false);
                     windows_grid::position(r)
                 };
+                if self.soft {
+                    self.take_in_hand();
+                }
                 self.resizing = Some(Resize { item, col, row, grab, at, pull: (0.0, 0.0), start: r, rows });
                 unsafe {
                     let _ = SetCapture(self.hwnd);
@@ -2706,7 +2826,7 @@ impl Quick {
             Some(h @ (Hit::Tile(_) | Hit::Playing)) if self.editing => {
                 let Some(item) = self.item_of(h) else { return };
                 let r = self.rect(h);
-                self.drag = Some(Drag { item, over: None, down: (x, y), grab: (x - r.left, y - r.top), at: (x, y), started: false });
+                self.drag = Some(Drag { item, aim: self.places().iter().find(|x| x.0 == item).map_or((0, 0), |x| (x.1, x.2)), down: (x, y), grab: (x - r.left, y - r.top), at: (x, y), started: false });
                 unsafe {
                     let _ = SetCapture(self.hwnd);
                 }
@@ -3107,10 +3227,6 @@ fn size_menu() {
                 if let Some(s) = i.checked_sub(1).and_then(|i| item.sizes().get(i).copied()) {
                     c.move_tiles(|q| {
                         q.set_size(item, s);
-                        if q.soft {
-                            let places = q.places();
-                            q.settle(places);
-                        }
                         q.keep();
                     });
                 }
@@ -3428,6 +3544,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         }
                     }
                 });
+                LRESULT(0)
+            }
+            WM_TIMER if wp.0 == TIMER_AIM => {
+                let _ = KillTimer(hwnd, TIMER_AIM);
+                with(|c| c.carry_over());
                 LRESULT(0)
             }
             WM_TIMER if wp.0 == TIMER_EDIT => {

@@ -47,10 +47,6 @@ pub(super) fn carry_size(scale: f32) -> SizeInt32 {
 }
 
 impl Resize {
-    pub(super) fn fits(self, rows: f32) -> bool {
-        rows <= self.rows
-    }
-
     fn extent(self) -> (f32, f32) {
         let (w, h) = dimensions(self.start);
         (w + self.pull.0, h + self.pull.1)
@@ -137,7 +133,7 @@ impl Quick {
 
     pub(super) fn set_size(&mut self, item: Item, size: Size) {
         if self.soft {
-            self.arranged.set(item, size);
+            self.resize_now(item, size);
         } else if let Item::Tile(tile) = item {
             self.win_sizes.set(tile, size);
             self.settling = true;
@@ -196,16 +192,14 @@ mod tests {
 
     #[test]
     fn a_held_corner_never_moves_the_panel_or_the_slider() {
-        let mut grip = held((STEP, PITCH));
-        grip.rows = 2.0;
         for soft in [false, true] {
-            let panel = |held, rows| {
-                let h = grid_end(soft, held, || rows) + ADD_H + PITCH + SLIDER_H + FOOT_H;
+            let panel = |kept: Option<f32>, rows| {
+                let h = grid_end(soft, kept.unwrap_or(rows)) + ADD_H + PITCH + SLIDER_H + FOOT_H;
                 above_dock(10, 900, 360, h as i32)
             };
-            let before = panel(None, grip.rows);
+            let before = panel(None, 2.0);
             for rows in [1.0, 3.0] {
-                assert_eq!(panel(Some(grip), rows), before);
+                assert_eq!(panel(Some(2.0), rows), before);
                 let after = panel(None, rows);
                 assert_ne!(after.top, before.top);
                 assert_eq!(after.bottom, before.bottom);
@@ -214,18 +208,20 @@ mod tests {
     }
 
     #[test]
-    fn neighbours_move_only_if_they_fit_the_original_rows() {
+    fn neighbours_make_room_and_what_is_covered_fades() {
         let mut items = [(Item::Tile(Tile::Wifi), Small), (Item::Tile(Tile::Mute), Small), (Item::Tile(Tile::Cast), Small)];
         let mut grip = held((STEP, 0.0));
         grip.col = 0;
         grip.start = cell((0, 0), Small);
-        grip.rows = rows(&grid(&items, None));
         let pin = Some((0, 0, 0));
         items[0].1 = Medium;
         let roomy = grid(&items[..2], pin);
-        assert!(grip.fits(rows(&roomy)));
         assert_eq!(position(roomy[1].1), (2, 0));
-        assert!(!grip.fits(rows(&grid(&items, pin))));
+        // A full row: the last one goes to a new row, and comes back.
+        let full = grid(&items, pin);
+        assert_eq!((position(full[1].1), position(full[2].1), rows(&full)), ((2, 0), (0, 1), 2.0));
+        items[0].1 = Small;
+        assert_eq!(rows(&grid(&items, pin)), 1.0);
         let neighbour = cell((1, 0), Small);
         let opacity = |pull| {
             let over = Resize { pull: (pull, 0.0), ..grip };
@@ -236,8 +232,6 @@ mod tests {
         assert!(partial > 0.0 && partial < 1.0);
         assert_eq!(opacity(STEP), 0.0);
         assert_eq!(uncovered(Some((grip.item, grip.win_rect())), Some(grip.item), grip.start), 1.0);
-        items[0].1 = Large;
-        assert!(!grip.fits(rows(&grid(&items[..1], pin))));
     }
 
     #[test]
