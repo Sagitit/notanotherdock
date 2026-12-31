@@ -69,15 +69,19 @@ def pump(secs):
 def front(h):
     u.keybd_event(0xE8, 0, 0, 0); u.keybd_event(0xE8, 0, 2, 0); u.SetForegroundWindow(H(h))
 
+# Such a window maximized would cover the whole screen: instead it's put where apps with their own title bar maximize to.
+def fill(h):
+    r = (C.c_long * 4)(); u.SystemParametersInfoW(0x30, 0, r, 0); print("work", list(r)); u.ShowWindow(H(h), 9); u.SetWindowPos(H(h), None, r[0], r[1], r[2] - r[0], r[3] - r[1], 0x24)
+def unfill(h): u.SetWindowPos(H(h), None, 300, 200, 900, 600, 0x24)
 p = subprocess.Popen([exe], env=dict(os.environ, HARBOR_LIQUID_TEST="1")); u.SetCursorPos(960, 500); pump(14)
 try:
     put("desktop", top())
     wins = {}
     for kind in ("solid", "seethrough", "light"):
         w, h = own(kind); wins[kind] = (w, h); front(h); pump(.6)
-        u.ShowWindow(H(h), 3); front(h); pump(2.5); put(kind, top())
+        fill(h); front(h); pump(2.5); put(kind, top())
         put(kind + "-ends", Image.fromarray(np.vstack([np.asarray(top().crop((0, 0, 480, 80))), np.asarray(top().crop((1440, 0, 1920, 80)))])).resize((960, 320), Image.NEAREST))
-        u.ShowWindow(H(h), 9); pump(1.5); put(kind + "-restored", top()); u.ShowWindow(H(h), 6); pump(.8)
+        unfill(h); pump(1.5); put(kind + "-restored", top()); u.ShowWindow(H(h), 6); pump(.8)
     # Real apps.
     for name, cmd in (("explorer", ["explorer.exe", r"C:\Windows"]), ("edge", [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", "--new-window", "--no-first-run", "about:blank"]), ("notepad", ["notepad.exe"])):
         try:
@@ -85,12 +89,12 @@ try:
             subprocess.Popen(cmd); pump(8); h = u.GetForegroundWindow(); u.ShowWindow(H(h), 3); pump(3); put(name, top()); u.ShowWindow(H(h), 6); pump(1)
         except Exception: traceback.print_exc()
     # The changes, as they happen.
-    w, h = wins["solid"]; u.ShowWindow(H(h), 9); front(h); pump(1.5)
-    film("maximizing", lambda: u.ShowWindow(H(h), 3))
-    film("restoring", lambda: u.ShowWindow(H(h), 9))
-    u.ShowWindow(H(h), 3); pump(2)
+    w, h = wins["solid"]; u.ShowWindow(H(h), 9); unfill(h); front(h); pump(1.5)
+    film("maximizing", lambda: fill(h))
+    film("restoring", lambda: unfill(h))
+    fill(h); pump(2)
     # One maximized window to another.
-    w2, h2 = wins["light"]; u.ShowWindow(H(h2), 9); front(h2); u.ShowWindow(H(h2), 3); pump(2)
+    w2, h2 = wins["light"]; u.ShowWindow(H(h2), 9); front(h2); fill(h2); pump(2)
     film("switching", lambda: front(h))
     # Its colours change while it stays maximized (a tab, a theme).
     pump(1); wins["solid"][0].winfo_children()[0].configure(bg="#5a2430"); pump(2.2); put("changed", top())
@@ -102,9 +106,9 @@ try:
         ps = psutil.Process(p.pid); d = [q for q in psutil.process_iter(["name"]) if q.info["name"] == "dwm.exe"]
         a = sum(ps.cpu_times()[:2]); b = sum(sum(q.cpu_times()[:2]) for q in d); pump(30)
         print("COST", ver, label, "dock %.2f%% of a core, dwm %.2f%%" % ((sum(ps.cpu_times()[:2]) - a) / .3, (sum(sum(q.cpu_times()[:2]) for q in d) - b) / .3), flush=True)
-    front(h); u.ShowWindow(H(h), 3); pump(3); cost("maximized"); u.ShowWindow(H(h), 6); pump(3); cost("desktop")
+    front(h); fill(h); pump(3); cost("maximized"); u.ShowWindow(H(h), 6); pump(3); cost("desktop")
     # Switched off, and light theme.
-    u.ShowWindow(H(h), 3); front(h); config(bar_match=False); pump(3); put("switched-off", top())
+    fill(h); front(h); config(bar_match=False); pump(3); put("switched-off", top())
     config(); theme("light"); config(theme="light", glass_theme="light"); pump(3); put("light-theme-solid", top()); u.ShowWindow(H(h), 6); pump(2); put("light-theme-desktop", top())
 except Exception: traceback.print_exc()
 p.kill(); time.sleep(1)
