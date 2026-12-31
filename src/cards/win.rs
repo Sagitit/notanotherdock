@@ -365,6 +365,11 @@ impl Panel {
     }
 
     /// The weather it shows, if it's the weather's.
+    /// Whether spot `id` is the one already chosen in a list of quotes.
+    pub fn chosen(&self, id: usize) -> bool {
+        matches!(self.content, Content::Quotes(_)) && id == PICK + self.picked
+    }
+
     pub fn weather(&self) -> Option<&Weather> {
         match &self.content {
             Content::Weather(w) => Some(w),
@@ -508,19 +513,24 @@ impl Sheet<'_> {
 
     /// A part of the weather that shows more when clicked.
     fn pick(&mut self, w: &Weather, part: usize, what: &str, area: D2D_RECT_F) {
+        // (Only what says more when clicked.)
+        if w.details(part).is_none() {
+            return;
+        }
         self.spot_of(PICK + part, what, true, area);
-        // The clicked one stays lit (the shape the mouse lights), sliding over from the last.
-        if w.picked == part && w.shown().is_some()
-        {
-            let (lit, ink, come) = (slid_light(area), self.ink(), w.shown_now().1);
+        // The clicked one stays lit; under the mouse, faintly.
+        let picked = if w.shown().is_some() { w.picked } else { 0 };
+        let lit = clicked_light(part, picked);
+        let a = if lit > 0.0 || part == picked { lit } else { UNDER_MOUSE * hovered(part) };
+        if a > 0.0 {
             // (A failure here shows again in what's drawn next.)
-            let _ = self.fill(lit, 4.0, ink, 0.10 * come);
+            let _ = self.fill(area, 4.0, self.ink(), a);
         }
     }
 
     /// The clicked part's details, on a card from `y`. Returns where it ends.
     fn weather_more(&mut self, w: &Weather, l: f32, y: f32, r: f32) -> Result<f32> {
-        let tall = w.shown_now().0;
+        let tall = w.shown_now();
         if tall <= 0.0 {
             return Ok(y);
         }
@@ -1103,6 +1113,7 @@ impl Panel {
                     for (i, d) in w.days.iter().enumerate() {
                         let x = l + 4.0 + i as f32 * cell;
                         let mid = x + cell / 2.0;
+                        s.pick(w, PICK_DAY + i, &d.name, rect(x, card.top, x + cell, card.bottom));
                         s.quiet(&d.name, rect(x, y + 10.0, x + cell, y + 28.0), 12.0, 0)?;
                         s.sign(d.code, true, mid, y + 43.0, 27.0)?;
                         s.text(&crate::widgets::weather::degrees(d.high), rect(x + 3.0, y + 59.0, x + cell, y + 77.0), 14.0, 600, 0, s.ink(), 0.96)?;
@@ -1112,12 +1123,11 @@ impl Panel {
                         let (y1, y0) = (mix(b, t, mix(from, to, s.grown)), mix(b, t, from));
                         s.shade(rect(mid - 3.0, y1.min(y0 - 6.0).max(t), mid + 3.0, y0.max(t + 6.0)), 3.0, warmth(to), warmth(from), false)?;
                         s.quiet(&crate::widgets::weather::degrees(d.low), rect(x + 3.0, y + 150.0, x + cell, y + 168.0), 12.0, 0)?;
-                        s.pick(w, PICK_DAY + i, &d.name, rect(x, card.top, x + cell, card.bottom));
                     }
                     y = card.bottom + 4.0;
                 }
                 y = s.weather_more(w, l, y, r)?;
-                y += 4.0 * (w.shown_now().0 / 30.0).min(1.0);
+                y += 4.0 * (w.shown_now() / 30.0).min(1.0);
             }
             Content::Song(m) => {
                 let c = m.pic.as_ref().map_or(PLUM, |p| tint(p));
@@ -1490,7 +1500,7 @@ impl Panel {
         let (l, r) = (PAD, s.w - PAD);
         let mut y = PAD + row * (SIDE + GAP);
         if let Content::Weather(w) = &self.content
-            && w.shown_now().0 > 0.0
+            && w.shown_now() > 0.0
         {
             y = s.weather_more(w, l, y - GAP, r)? + GAP;
         }

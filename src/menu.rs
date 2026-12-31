@@ -303,6 +303,11 @@ pub fn picture(ctx: &ID2D1DeviceContext, px: &Pic, l: f32, t: f32, side: f32, ra
     Ok(())
 }
 
+/// The part of the weather that spot `id` is, if it's one.
+fn weather_part(id: usize) -> Option<usize> {
+    id.checked_sub(crate::cards::win::PICK).filter(|&k| k < crate::cards::PARTS)
+}
+
 /// The weather among `entries`: what's clicked in it, how tall its details end up and how tall
 /// they are now.
 fn weather_in(entries: &[Entry]) -> Option<(usize, f32, f32)> {
@@ -311,7 +316,7 @@ fn weather_in(entries: &[Entry]) -> Option<(usize, f32, f32)> {
         Entry::Panel(p) => p.weather(),
         _ => None,
     })?;
-    Some((w.picked, w.shown_height(), w.shown_now().0))
+    Some((w.picked, w.shown_height(), w.shown_now()))
 }
 
 impl Entry {
@@ -1643,6 +1648,20 @@ impl Menu {
             let viewport = D2D_RECT_F { left: 0.0, top: 0.0, right: self.w * s, bottom: self.h * s };
             ctx.PushAxisAlignedClip(&viewport, D2D1_ANTIALIAS_MODE_ALIASED);
             let mut visible_tiles = Vec::new();
+            // The weather lights its own parts under the mouse, behind their words.
+            let weather = weather_in(&self.entries).is_some();
+            let mut under = [0.0; crate::cards::PARTS];
+            if weather {
+                for (i, row) in self.rows.iter().enumerate() {
+                    if let Some(Entry::Spot(p)) = self.entries.get(row.at.0)
+                        && let Some(k) = weather_part(p.id)
+                    {
+                        let held = self.pressed == Some(i) && self.hover == Some(i);
+                        under[k] = self.glow(row.at) * if held { 1.6 } else { 1.0 };
+                    }
+                }
+            }
+            crate::cards::hover_weather(under);
             let result = (|| -> Result<()> {
                 // How visible the row being drawn is (rows fade in as their group unfolds).
                 let fade = Cell::new(1.0f32);
@@ -1699,10 +1718,20 @@ impl Menu {
                         ctx.FillRoundedRectangle(&r, &tinted(D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: if dark { 0.2 } else { 0.05 } }, 1.0)?);
                         ctx.PopAxisAlignedClip();
                     }
-                    if lit > 0.0 && !matches!(e, Entry::Footer { .. }) {
+                    // (Not where the panel lights it itself, or has it lit as the one chosen. The
+                    // keyboard's ring is its own.)
+                    let own = matches!(e, Entry::Spot(p) if weather_part(p.id).is_some() && (weather || self.entries.iter().any(|e| matches!(e, Entry::Panel(panel) if panel.chosen(p.id)))));
+                    if lit > 0.0 && !own && !matches!(e, Entry::Footer { .. }) {
                         // The highlight fades in and out, and darkens while held down.
                         let held = self.pressed == Some(i) && self.hover == Some(i);
-                        let base = if deep { 0.16 } else if dark { 0.08 } else { 0.06 } * if held { 1.8 } else { 1.0 };
+                        // (A part of a panel is lit faintly, as it may have words and bars under it.)
+                        let base = match e {
+                            Entry::Spot(_) if dark => 0.045,
+                            Entry::Spot(_) => 0.03,
+                            _ if deep => 0.16,
+                            _ if dark => 0.08,
+                            _ => 0.06,
+                        } * if held { 1.8 } else { 1.0 };
                         let (left, right) = row.bounds(w, pad);
                         let bounds = rect(left, right);
                         let bounds = if row.column.is_some() {
@@ -1710,11 +1739,7 @@ impl Menu {
                         } else {
                             bounds
                         };
-                        let round = match e {
-                            Entry::Spot(p) if p.on_card => crate::cards::PART_ROUND,
-                            _ if self.soft => SOFT_RADIUS - pad,
-                            _ => 4.0,
-                        } * s;
+                        let round = if self.soft { SOFT_RADIUS - pad } else { 4.0 } * s;
                         let hl = D2D1_ROUNDED_RECT { rect: bounds, radiusX: round, radiusY: round };
                         if bold {
                             ctx.FillRoundedRectangle(&hl, &tinted(accent, lit)?);
