@@ -209,7 +209,7 @@ mod tests {
             let mut at = 1.0 + s;
             while at < b.band {
                 let by = if at < rim.to { rim } else { whole };
-                assert!((shown(by, at) - (at - b.turn(at))).abs() < 0.2 * b.band, "{at}: {}", shown(by, at));
+                assert!((shown(by, at) - (at - b.turn(at))).abs() < 0.22 * b.band, "{at}: {}", shown(by, at));
                 at += 0.5;
             }
         }

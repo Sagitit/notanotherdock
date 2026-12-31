@@ -250,10 +250,7 @@ pub fn begin_draw(interop: &ICompositionDrawingSurfaceInterop, off: &mut POINT, 
 /// [`begin_draw`] on `part` of the surface only (`None`: all of it); the rest stays as it was.
 pub fn begin_draw_part(interop: &ICompositionDrawingSurfaceInterop, part: Option<&RECT>, off: &mut POINT, mirrored: bool) -> Result<(ID2D1DeviceContext, Drawing)> {
     MIRRORED.set(mirrored);
-    let t = std::time::Instant::now();
-    let begun = unsafe { interop.BeginDraw(part.map(|p| p as *const RECT), off) };
-    crate::frames::WAITED.fetch_add(t.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
-    match begun {
+    match unsafe { interop.BeginDraw(part.map(|p| p as *const RECT), off) } {
         Ok(ctx) => Ok((ctx, Drawing(Some(interop.clone())))),
         Err(e) => {
             crate::health::draw_failed(&e);
