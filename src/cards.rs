@@ -75,6 +75,9 @@ thread_local! {
     static WEATHER_PICK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// How round a clicked part's light is.
+pub const PART_ROUND: f32 = 8.0;
+
 pub const PICK_NOW: usize = 1;
 pub const PICK_HOUR: usize = 2;
 pub const PICK_DAY: usize = 8;
@@ -153,6 +156,22 @@ impl Weather {
         (!more.is_empty()).then_some((name, more.as_slice()))
     }
 
+    /// Where part `k` is on a card `width` wide, from its top left: what's lit when it's been
+    /// clicked and what's lit under the mouse, so the two are one shape.
+    fn part(&self, k: usize, width: f32) -> D2D_RECT_F {
+        if k == PICK_NOW {
+            rect(6.0, 6.0, width - 6.0, NOW_H - 5.0)
+        } else if k < PICK_DAY {
+            let cell = (width - 16.0) / self.hours.len().max(1) as f32;
+            let x = 8.0 + (k - PICK_HOUR) as f32 * cell;
+            rect(x + 1.0, NOW_H + 4.0, x + cell - 1.0, NOW_H + 71.0)
+        } else {
+            let days = NOW_H + if self.hours.is_empty() { 0.0 } else { HOURS_H } + 7.0;
+            let y = days + (k - PICK_DAY) as f32 * DAY_H;
+            rect(8.0, y + 1.0, width - 8.0, y + DAY_H - 1.0)
+        }
+    }
+
     /// How tall they are this frame, and how far they've faded in.
     pub fn shown_now(&self) -> (f32, f32) {
         match tween() {
@@ -188,22 +207,11 @@ impl Card {
     pub fn spots(&self) -> Vec<crate::cards::win::Spot> {
         let Card::Weather(w) = self else { return vec![] };
         let width = self.width();
-        let mut spots = vec![];
-        let mut add = |id: usize, what: &str, area: D2D_RECT_F| spots.push(crate::cards::win::Spot { id: crate::cards::win::PICK + id, what: what.into(), stay: true, area, on_card: true });
-        if !w.more.is_empty() {
-            add(PICK_NOW, &w.temp, rect(0.0, 0.0, width, NOW_H - 5.0));
-        }
-        let cell = (width - 16.0) / w.hours.len().max(1) as f32;
-        for (i, h) in w.hours.iter().enumerate() {
-            let x = 8.0 + i as f32 * cell;
-            add(PICK_HOUR + i, &h.name, rect(x, NOW_H, x + cell, NOW_H + HOURS_H - 2.0));
-        }
-        let days = NOW_H + if w.hours.is_empty() { 0.0 } else { HOURS_H } + 7.0;
-        for (i, d) in w.days.iter().enumerate() {
-            let y = days + i as f32 * DAY_H;
-            add(PICK_DAY + i, &d.name, rect(0.0, y, width, y + DAY_H));
-        }
-        spots
+        let hours = (0..w.hours.len()).map(|i| (PICK_HOUR + i, w.hours[i].name.as_str()));
+        let days = (0..w.days.len()).map(|i| (PICK_DAY + i, w.days[i].name.as_str()));
+        (!w.more.is_empty()).then_some((PICK_NOW, w.temp.as_str())).into_iter().chain(hours).chain(days)
+            .map(|(k, what)| crate::cards::win::Spot { id: crate::cards::win::PICK + k, what: what.into(), stay: true, area: w.part(k, width), on_card: true })
+            .collect()
     }
 
     pub fn height(&self) -> f32 {
@@ -630,12 +638,10 @@ impl Pen<'_> {
         self.sky_beside(w.code, w.day, rt - 28.0, r.top + 40.0, 58.0, t, fg)?;
         let mut y = r.top + NOW_H;
         let (tall, come) = w.shown_now();
-        let lit = |area: D2D_RECT_F| -> Result<()> {
-            self.fill(area, 8.0, &self.brush(fg, 0.13 * come)?.cast()?);
-            Ok(())
-        };
-        if w.picked == PICK_NOW && w.shown().is_some() {
-            lit(rect(r.left + 6.0, r.top + 6.0, r.right - 6.0, r.top + NOW_H - 5.0))?;
+        // (Only the clicked one; `Card::spots` puts what the mouse lights on the same shape.)
+        if w.shown().is_some() {
+            let p = w.part(w.picked, r.right - r.left);
+            self.fill(rect(r.left + p.left, r.top + p.top, r.left + p.right, r.top + p.bottom), PART_ROUND, &self.brush(fg, 0.13 * come)?.cast()?);
         }
         let rule = |y: f32| -> Result<()> {
             self.fill(rect(l, y, rt, y + 1.0 / self.s), 0.0, &self.brush(fg, 0.22)?.cast()?);
@@ -648,9 +654,6 @@ impl Pen<'_> {
                 // One after another.
                 let a = ((grown * 1.6) - i as f32 * 0.1).clamp(0.0, 1.0);
                 let x = l - 6.0 + i as f32 * cell;
-                if w.picked == PICK_HOUR + i {
-                    lit(rect(x + 1.0, y + 4.0, x + cell - 1.0, y + 71.0))?;
-                }
                 self.text(&h.name, rect(x, y + 8.0, x + cell, y + 23.0), 11.0, 500, 0, fg, 0.8 * a)?;
                 self.sky_beside(h.code, h.day, x + cell / 2.0, y + 37.0, 22.0, 0.0, fg)?;
                 self.text(&format!("{:.0}\u{B0}", h.high), rect(x + 3.0, y + 51.0, x + cell, y + 67.0), 12.5, 600, 0, fg, a)?;
@@ -662,10 +665,7 @@ impl Pen<'_> {
             y += 7.0;
             let (low, high) = w.days.iter().fold((f32::MAX, f32::MIN), |(l, h), d| (l.min(d.low), h.max(d.high)));
             let span = (high - low).max(1.0);
-            for (i, d) in w.days.iter().enumerate() {
-                if w.picked == PICK_DAY + i {
-                    lit(rect(l - 6.0, y + 1.0, rt + 6.0, y + DAY_H - 1.0))?;
-                }
+            for d in &w.days {
                 let row = |a: f32, b: f32| rect(a, y, b, y + DAY_H);
                 self.text(&d.name, row(l, l + 54.0), 12.5, 600, -1, fg, 1.0)?;
                 self.sky_beside(d.code, true, l + 72.0, y + DAY_H / 2.0, 21.0, 0.0, fg)?;
@@ -882,4 +882,17 @@ fn a_clicked_part_of_the_weather_shows_and_goes_away() {
     assert_eq!(weather_picked(), 0);
     w.picked = PICK_DAY;
     assert!(w.shown().is_none() && w.shown_height() == 0.0);
+}
+
+#[test]
+fn every_clickable_part_of_the_weather_is_lit_in_its_own_shape() {
+    let ahead = |n: &str| Ahead { name: n.into(), code: 0, day: true, low: 1.0, high: 2.0, more: vec![] };
+    let w = Weather { city: "A".into(), temp: "1".into(), word: "Clear".into(), range: String::new(), code: 0, day: true, hours: vec![ahead("1"), ahead("2")], days: vec![ahead("Mon")], note: None, bare: false, more: vec![("a".into(), "b".into())], picked: 0 };
+    let card = Card::Weather(w.clone());
+    let spots = card.spots();
+    assert_eq!(spots.len(), 4);
+    for s in spots {
+        let p = w.part(s.id - crate::cards::win::PICK, card.width());
+        assert_eq!((s.area.left, s.area.top, s.area.right, s.area.bottom), (p.left, p.top, p.right, p.bottom));
+    }
 }
