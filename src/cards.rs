@@ -94,34 +94,118 @@ pub fn weather_picked() -> usize {
 /// The tallest a clicked part's details are (a day's six lines), with the gap above.
 pub const MOST_DETAILS: f32 = 30.0 + 3.0 * 36.0 + 4.0;
 
-/// How long the clicked part's details take to come in.
-const TWEEN_MS: f32 = 220.0;
+/// How long the details take to move to another part.
+const TWEEN_MS: f32 = 240.0;
+
+#[derive(Clone, Copy)]
+struct Tween {
+    /// The height they set off from.
+    tall: f32,
+    /// The part whose words are on their way out (0: none were showing), and how visible it was.
+    was: usize,
+    was_a: f32,
+    /// Where the light was.
+    lit: Option<D2D_RECT_F>,
+    at: std::time::Instant,
+}
 
 thread_local! {
-    /// The details are on their way from this height, since then.
-    static TWEEN: std::cell::Cell<Option<(f32, std::time::Instant)>> = const { std::cell::Cell::new(None) };
+    static TWEEN: std::cell::Cell<Option<Tween>> = const { std::cell::Cell::new(None) };
+    /// Where the clicked part's light was last drawn.
+    static LIT: std::cell::Cell<Option<D2D_RECT_F>> = const { std::cell::Cell::new(None) };
 }
 
-/// The details change: they move from `from` (DIPs tall) to their new height.
-pub fn tween_details(from: f32) {
+/// The details change from part `was`, `tall` DIPs tall, to what's clicked now.
+pub fn tween_details(was: usize, tall: f32) {
+    // Clicked again before the last change was through: it carries on with what can be seen.
+    let (was, was_a) = match tween() {
+        Some(t) if t.u < 0.3 && t.was != 0 => (t.was, t.old_a()),
+        Some(t) => (was, t.new_a()),
+        None => (was, 1.0),
+    };
     let moves = crate::motion::windows_animates() && !crate::motion::reduced();
-    TWEEN.set(moves.then(|| (from, std::time::Instant::now())));
+    let lit = LIT.get().filter(|_| was != 0);
+    TWEEN.set(moves.then(|| Tween { tall, was, was_a, lit, at: std::time::Instant::now() }));
 }
 
-/// Where that movement is: the height it set off from, and 0..1 of the way.
-fn tween() -> Option<(f32, f32)> {
-    let (from, at) = TWEEN.get()?;
-    let u = at.elapsed().as_secs_f32() * 1000.0 / TWEEN_MS;
+/// Where that movement is.
+#[derive(Clone, Copy)]
+struct Moved {
+    tall: f32,
+    was: usize,
+    was_a: f32,
+    lit: Option<D2D_RECT_F>,
+    /// 0..1 of the time, and of the way (quick at first, settling gently).
+    u: f32,
+    p: f32,
+}
+
+impl Moved {
+    fn old_a(&self) -> f32 {
+        self.was_a * (1.0 - self.u / 0.4).max(0.0)
+    }
+
+    fn new_a(&self) -> f32 {
+        ((self.u - 0.2) / 0.8).clamp(0.0, 1.0)
+    }
+}
+
+fn tween() -> Option<Moved> {
+    let t = TWEEN.get()?;
+    let u = t.at.elapsed().as_secs_f32() * 1000.0 / TWEEN_MS;
     if u >= 1.0 {
         TWEEN.set(None);
         return None;
     }
-    Some((from, 1.0 - (1.0 - u).powi(3)))
+    Some(Moved { tall: t.tall, was: t.was, was_a: t.was_a, lit: t.lit, u, p: 1.0 - (1.0 - u).powi(3) })
 }
 
 /// The details are still moving.
 pub fn details_moving() -> bool {
     tween().is_some()
+}
+
+/// Where the clicked part's light is this frame, on its way to `to`.
+pub fn slid_light(to: D2D_RECT_F) -> D2D_RECT_F {
+    let at = match tween().and_then(|t| Some((t.lit?, t.p))) {
+        Some((from, p)) => {
+            let go = |a: f32, b: f32| a + (b - a) * p;
+            rect(go(from.left, to.left), go(from.top, to.top), go(from.right, to.right), go(from.bottom, to.bottom))
+        }
+        None => to,
+    };
+    LIT.set(Some(at));
+    at
+}
+
+/// One of the details' words.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Line {
+    Name,
+    Label(usize),
+    Value(usize),
+}
+
+/// The words to draw as details go from `old` to `new`, each with how visible it is: what's the
+/// same in both doesn't move, the rest gives way softly.
+fn changing<'a>(old: (&'a str, &'a [(String, String)]), new: (&'a str, &'a [(String, String)]), old_a: f32, new_a: f32) -> Vec<(Line, &'a str, f32)> {
+    let word = |d: (&'a str, &'a [(String, String)]), line: Line| match line {
+        Line::Name => Some(d.0),
+        Line::Label(i) => d.1.get(i).map(|m| m.0.as_str()),
+        Line::Value(i) => d.1.get(i).map(|m| m.1.as_str()),
+    };
+    let lines = (0..old.1.len().max(new.1.len())).flat_map(|i| [Line::Label(i), Line::Value(i)]);
+    let mut out = vec![];
+    for line in std::iter::once(Line::Name).chain(lines) {
+        let (a, b) = (word(old, line), word(new, line));
+        if a == b {
+            out.extend(b.map(|t| (line, t, 1.0)));
+        } else {
+            out.extend(a.filter(|_| old_a > 0.0).map(|t| (line, t, old_a)));
+            out.extend(b.filter(|_| new_a > 0.0).map(|t| (line, t, new_a)));
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -147,13 +231,28 @@ pub struct Weather {
 impl Weather {
     /// The clicked part: its name and what more it says.
     pub fn shown(&self) -> Option<(&str, &[(String, String)])> {
-        let (name, more) = match self.picked {
+        self.details(self.picked)
+    }
+
+    fn details(&self, k: usize) -> Option<(&str, &[(String, String)])> {
+        let (name, more) = match k {
             PICK_NOW => (crate::lang::t("Now"), &self.more),
             k if (PICK_HOUR..PICK_DAY).contains(&k) => self.hours.get(k - PICK_HOUR).map(|a| (a.name.as_str(), &a.more))?,
             k if k >= PICK_DAY => self.days.get(k - PICK_DAY).map(|a| (a.name.as_str(), &a.more))?,
             _ => return None,
         };
         (!more.is_empty()).then_some((name, more.as_slice()))
+    }
+
+    /// The details' words this frame, each with how visible it is.
+    pub fn lines(&self) -> Vec<(Line, &str, f32)> {
+        let Some(new) = self.shown() else { return vec![] };
+        match tween() {
+            // From one part to another.
+            Some(t) if let Some(old) = self.details(t.was) => changing(old, new, t.old_a(), t.new_a()),
+            // Opening, they fade in; at rest they're simply there.
+            t => changing(new, new, 0.0, 0.0).into_iter().map(|(l, w, _)| (l, w, t.map_or(1.0, |t| t.p))).collect(),
+        }
     }
 
     /// Where part `k` is on a card `width` wide, from its top left: what's lit when it's been
@@ -172,10 +271,10 @@ impl Weather {
         }
     }
 
-    /// How tall they are this frame, and how far they've faded in.
+    /// How tall they are this frame, and how visible their light is.
     pub fn shown_now(&self) -> (f32, f32) {
         match tween() {
-            Some((from, p)) => (from + (self.shown_height() - from) * p, p),
+            Some(t) => (t.tall + (self.shown_height() - t.tall) * t.p, if t.was == 0 { t.p } else { 1.0 }),
             None => (self.shown_height(), 1.0),
         }
     }
@@ -640,7 +739,7 @@ impl Pen<'_> {
         let (tall, come) = w.shown_now();
         // (Only the clicked one; `Card::spots` puts what the mouse lights on the same shape.)
         if w.shown().is_some() {
-            let p = w.part(w.picked, r.right - r.left);
+            let p = slid_light(w.part(w.picked, r.right - r.left));
             self.fill(rect(r.left + p.left, r.top + p.top, r.left + p.right, r.top + p.bottom), PART_ROUND, &self.brush(fg, 0.13 * come)?.cast()?);
         }
         let rule = |y: f32| -> Result<()> {
@@ -680,18 +779,27 @@ impl Pen<'_> {
             }
             y += 7.0;
         }
-        if let Some((name, more)) = w.shown() {
+        if w.shown().is_some() {
             rule(y)?;
-            // (Each line once there's room for it.)
-            if tall >= 26.0 {
-                self.text(name, rect(l, y + 7.0, rt, y + 25.0), 12.5, 700, -1, fg, come)?;
-            }
             let half = (rt - l) / 2.0;
-            for (i, (label, value)) in more.iter().enumerate() {
+            for (line, word, a) in w.lines() {
+                // (Each line once there's room for it.)
+                let (i, value) = match line {
+                    Line::Name => {
+                        if tall >= 26.0 {
+                            self.text(word, rect(l, y + 7.0, rt, y + 25.0), 12.5, 700, -1, fg, a)?;
+                        }
+                        continue;
+                    }
+                    Line::Label(i) => (i, false),
+                    Line::Value(i) => (i, true),
+                };
                 let (x, top) = (l + (i % 2) as f32 * half, y + 28.0 + (i / 2) as f32 * 36.0);
-                if top + 33.0 <= y + tall + 4.0 {
-                    self.text(label, rect(x, top, x + half - 4.0, top + 15.0), 11.0, 500, -1, fg, 0.72 * come)?;
-                    self.text(value, rect(x, top + 15.0, x + half - 4.0, top + 33.0), 13.0, 600, -1, fg, come)?;
+                if top + 33.0 > y + tall + 4.0 {
+                } else if value {
+                    self.text(word, rect(x, top + 15.0, x + half - 4.0, top + 33.0), 13.0, 600, -1, fg, a)?;
+                } else {
+                    self.text(word, rect(x, top, x + half - 4.0, top + 15.0), 11.0, 500, -1, fg, 0.72 * a)?;
                 }
             }
         }
@@ -895,4 +1003,15 @@ fn every_clickable_part_of_the_weather_is_lit_in_its_own_shape() {
         let p = w.part(s.id - crate::cards::win::PICK, card.width());
         assert_eq!((s.area.left, s.area.top, s.area.right, s.area.bottom), (p.left, p.top, p.right, p.bottom));
     }
+}
+
+#[test]
+fn what_stays_the_same_doesnt_fade_as_the_details_change() {
+    let row = |a: &str, b: &str| (a.to_string(), b.to_string());
+    let old = [row("Wind", "7 km/h"), row("Humidity", "81%")];
+    let new = [row("Wind", "8 km/h"), row("Humidity", "81%")];
+    let out = changing(("8 PM", &old), ("7 PM", &new), 0.5, 0.25);
+    assert!(out.contains(&(Line::Label(0), "Wind", 1.0)) && out.contains(&(Line::Value(1), "81%", 1.0)));
+    assert!(out.contains(&(Line::Value(0), "7 km/h", 0.5)) && out.contains(&(Line::Value(0), "8 km/h", 0.25)));
+    assert_eq!(out.iter().filter(|o| o.0 == Line::Name).count(), 2);
 }
