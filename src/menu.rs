@@ -303,6 +303,17 @@ pub fn picture(ctx: &ID2D1DeviceContext, px: &Pic, l: f32, t: f32, side: f32, ra
     Ok(())
 }
 
+/// The weather among `entries`: what's clicked in it, how tall its details end up and how tall
+/// they are now.
+fn weather_in(entries: &[Entry]) -> Option<(usize, f32, f32)> {
+    let w = entries.iter().find_map(|e| match e {
+        Entry::Card { card: crate::cards::Card::Weather(w), .. } => Some(w),
+        Entry::Panel(p) => p.weather(),
+        _ => None,
+    })?;
+    Some((w.picked, w.shown_height(), w.shown_now().0))
+}
+
 impl Entry {
     /// A widget's panel and what can be clicked in it.
     pub fn panel(p: crate::cards::win::Panel) -> Vec<Entry> {
@@ -600,6 +611,8 @@ struct Menu {
     knobs: Vec<(usize, f32)>,
     ticks: Vec<(usize, f32)>,
     unfolding: Option<std::time::Instant>,
+    /// The weather's details are moving in or out.
+    morphing: bool,
     /// Groups folding away (top-level index, when each started, how long it had been
     /// unfolding by then: its items that never came in stay hidden).
     folding: Vec<(usize, std::time::Instant, f32)>,
@@ -1116,6 +1129,7 @@ fn create(engine: &Rc<Engine>) -> Option<Menu> {
             drops_down: false,
             open: false,
             glows: Vec::new(),
+            morphing: false,
             born: std::time::Instant::now(),
             knobs: Vec::new(),
             ticks: Vec::new(),
@@ -1313,7 +1327,10 @@ impl Menu {
             Some(Entry::Group { entries, .. }) => Some(entries.iter().map(|e| if matches!(e, Entry::Separator) { SEP_H } else { line_h }).sum::<f32>()),
             _ => None,
         });
-        let room_h = settled - open_h.unwrap_or(0.0) + tallest_group;
+        // (A weather panel's window has room for the longest details from the start: a window
+        // that changed size as they came would show one picture out of place.)
+        let spare = weather_in(&self.entries).map_or(0.0, |(_, _, now)| (crate::cards::MOST_DETAILS - now).max(0.0));
+        let room_h = settled - open_h.unwrap_or(0.0) + tallest_group + spare;
         unsafe {
             let s = self.s;
             let anchor = match self.place {
@@ -1455,6 +1472,25 @@ impl Menu {
         )
     }
 
+    /// The weather's row follows its details as they move, and what's under it with it. Only
+    /// that: laying out again would cut the window anew each picture, and Windows then draws
+    /// what's in it out of place for a moment.
+    fn stretch_weather(&mut self) {
+        let pad = self.steps().pad;
+        let found = self.rows.iter().enumerate().filter(|(_, r)| r.spot.is_none()).find_map(|(i, r)| match self.entries.get(r.at.0)? {
+            Entry::Card { card: card @ crate::cards::Card::Weather(_), .. } => Some((i, card.height())),
+            Entry::Panel(p) if p.weather().is_some() => Some((i, p.plan().0 - 2.0 * pad)),
+            _ => None,
+        });
+        let Some((i, h)) = found else { return };
+        let more = h - self.rows[i].h;
+        self.rows[i].h = h;
+        for r in self.rows.iter_mut().skip(i + 1).filter(|r| r.spot.is_none()) {
+            r.top += more;
+        }
+        self.content_h += more;
+    }
+
     /// The panel's height follows the groups unfolding and folding.
     fn fit_height(&mut self) {
         let (_, content) = self.placed(false);
@@ -1481,14 +1517,14 @@ impl Menu {
             // Moving it ends the grow it may still be in (only a group clicked straight away).
             // (One hanging from the bar glides to its new size instead, except for a group's own
             // steps.)
-            let still = self.unfolding.is_none() && self.folding.is_empty();
+            let still = self.unfolding.is_none() && self.folding.is_empty() && !self.morphing;
             if self.open && !(still && self.stage.glide(self.hwnd, &self.gfx.compositor, &self.glass())) {
                 self.stage.rest(&self.glass());
             }
         }
         // While a group moves the region only grows (a frame early is fine: that part is
         // see-through), so the panel is never cut short.
-        let moving = self.unfolding.is_some() || !self.folding.is_empty();
+        let moving = self.unfolding.is_some() || !self.folding.is_empty() || self.morphing;
         let want = if moving && self.region.0 == pw && self.region.1 >= 0 {
             (pw, self.region.1.min(top), self.region.2.max(top + h))
         } else {
@@ -2238,6 +2274,13 @@ impl Menu {
         if self.lively() {
             unsafe { SetTimer(self.hwnd, TIMER_LIVE, 33, None) };
         }
+        // Something else clicked in the weather: its details move from how tall they were.
+        if let (Some(was), Some(now)) = (weather_in(&before), weather_in(&self.entries))
+            && was.0 != now.0
+        {
+            crate::cards::tween_details(was.1);
+            self.morphing = crate::cards::details_moving();
+        }
         self.layout();
         self.hover = at.and_then(|at| self.rows.iter().position(|r| r.at == at)).filter(|&i| self.active(i));
         // A button held down meanwhile still counts, if what it's on is still there.
@@ -2327,6 +2370,12 @@ impl Menu {
                 self.hover = at.and_then(|at| self.rows.iter().position(|r| r.at == at));
                 self.pressed = held.and_then(|at| self.rows.iter().position(|r| r.at == at));
             }
+        }
+        if self.morphing {
+            // (Once more after it ends, to sit exactly.)
+            self.morphing = crate::cards::details_moving();
+            busy = true;
+            self.stretch_weather();
         }
         // (With nothing but bubbles moving, it's drawn no more often than they are on the dock.)
         let fizzing = self.fizzes();

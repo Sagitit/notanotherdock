@@ -88,6 +88,39 @@ pub fn weather_picked() -> usize {
     WEATHER_PICK.get()
 }
 
+/// The tallest a clicked part's details are (a day's six lines), with the gap above.
+pub const MOST_DETAILS: f32 = 30.0 + 3.0 * 36.0 + 4.0;
+
+/// How long the clicked part's details take to come in.
+const TWEEN_MS: f32 = 220.0;
+
+thread_local! {
+    /// The details are on their way from this height, since then.
+    static TWEEN: std::cell::Cell<Option<(f32, std::time::Instant)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The details change: they move from `from` (DIPs tall) to their new height.
+pub fn tween_details(from: f32) {
+    let moves = crate::motion::windows_animates() && !crate::motion::reduced();
+    TWEEN.set(moves.then(|| (from, std::time::Instant::now())));
+}
+
+/// Where that movement is: the height it set off from, and 0..1 of the way.
+fn tween() -> Option<(f32, f32)> {
+    let (from, at) = TWEEN.get()?;
+    let u = at.elapsed().as_secs_f32() * 1000.0 / TWEEN_MS;
+    if u >= 1.0 {
+        TWEEN.set(None);
+        return None;
+    }
+    Some((from, 1.0 - (1.0 - u).powi(3)))
+}
+
+/// The details are still moving.
+pub fn details_moving() -> bool {
+    tween().is_some()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Weather {
     pub city: String,
@@ -118,6 +151,14 @@ impl Weather {
             _ => return None,
         };
         (!more.is_empty()).then_some((name, more.as_slice()))
+    }
+
+    /// How tall they are this frame, and how far they've faded in.
+    pub fn shown_now(&self) -> (f32, f32) {
+        match tween() {
+            Some((from, p)) => (from + (self.shown_height() - from) * p, p),
+            None => (self.shown_height(), 1.0),
+        }
     }
 
     /// How tall the clicked part's details are.
@@ -170,7 +211,7 @@ impl Card {
             Card::Weather(w) => {
                 let hours = if w.hours.is_empty() { 0.0 } else { HOURS_H };
                 let days = if w.days.is_empty() { 0.0 } else { w.days.len() as f32 * DAY_H + 14.0 };
-                NOW_H + hours + days + w.shown_height() + if w.note.is_some() { NOTE_H } else { 0.0 }
+                NOW_H + hours + days + w.shown_now().0 + if w.note.is_some() { NOTE_H } else { 0.0 }
             }
             Card::Quote { .. } => 48.0,
             Card::Rings(_) => 104.0,
@@ -588,8 +629,9 @@ impl Pen<'_> {
         self.text(&format!("{}   {}", w.word, w.range), rect(l, r.top + 66.0, rt, r.top + 84.0), 12.0, 500, -1, fg, 0.9)?;
         self.sky_beside(w.code, w.day, rt - 28.0, r.top + 40.0, 58.0, t, fg)?;
         let mut y = r.top + NOW_H;
+        let (tall, come) = w.shown_now();
         let lit = |area: D2D_RECT_F| -> Result<()> {
-            self.fill(area, 8.0, &self.brush(fg, 0.13)?.cast()?);
+            self.fill(area, 8.0, &self.brush(fg, 0.13 * come)?.cast()?);
             Ok(())
         };
         if w.picked == PICK_NOW && w.shown().is_some() {
@@ -640,15 +682,20 @@ impl Pen<'_> {
         }
         if let Some((name, more)) = w.shown() {
             rule(y)?;
-            self.text(name, rect(l, y + 7.0, rt, y + 25.0), 12.5, 700, -1, fg, 1.0)?;
+            // (Each line once there's room for it.)
+            if tall >= 26.0 {
+                self.text(name, rect(l, y + 7.0, rt, y + 25.0), 12.5, 700, -1, fg, come)?;
+            }
             let half = (rt - l) / 2.0;
             for (i, (label, value)) in more.iter().enumerate() {
                 let (x, top) = (l + (i % 2) as f32 * half, y + 28.0 + (i / 2) as f32 * 36.0);
-                self.text(label, rect(x, top, x + half - 4.0, top + 15.0), 11.0, 500, -1, fg, 0.72)?;
-                self.text(value, rect(x, top + 15.0, x + half - 4.0, top + 33.0), 13.0, 600, -1, fg, 1.0)?;
+                if top + 33.0 <= y + tall + 4.0 {
+                    self.text(label, rect(x, top, x + half - 4.0, top + 15.0), 11.0, 500, -1, fg, 0.72 * come)?;
+                    self.text(value, rect(x, top + 15.0, x + half - 4.0, top + 33.0), 13.0, 600, -1, fg, come)?;
+                }
             }
-            y += w.shown_height();
         }
+        y += tall;
         if let Some(note) = &w.note {
             self.text(note, rect(l, y - 4.0, rt, y + NOTE_H - 6.0), 11.0, 500, -1, fg, 0.8)?;
         }
