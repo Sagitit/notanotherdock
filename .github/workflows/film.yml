@@ -1,0 +1,45 @@
+# TEMPORARY: films the control center and runs the tests.
+name: Film control center
+on:
+  push:
+    branches: [claude/project-thread-ksqv8z]
+permissions:
+  contents: read
+env:
+  RUST_TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+jobs:
+  test:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    strategy: { fail-fast: false, matrix: { features: ['', '--features store'] } }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: { persist-credentials: false }
+      - run: |
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
+          cargo "+$env:RUST_TOOLCHAIN" test --locked --target-dir D:\t ${{ matrix.features }}
+  film:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{ look: soft, ver: new }, { look: win, ver: new }, { look: bar, ver: new }, { look: full, ver: new }, { look: rtl, ver: new }, { look: soft, ver: old }]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - name: Build
+        run: |
+          if ('${{ matrix.ver }}' -eq 'old') { git checkout 48e4958 -- src }
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
+          mkdir D:\run -Force | Out-Null
+          cargo "+$env:RUST_TOOLCHAIN" build --release --target-dir D:\t
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          copy D:\t\release\not-another-dock.exe D:\run\dockhunt.exe
+      - name: Film
+        env: { PYTHONUTF8: '1' }
+        run: |
+          python -m pip -q install pillow numpy uiautomation
+          python .film\edit.py D:\run\dockhunt.exe ${{ matrix.look }}
