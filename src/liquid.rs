@@ -377,16 +377,20 @@ fn saturation(k: f32) -> [f32; 20] {
     m
 }
 
-/// How much of a spot dark glass leaves, by how bright it is (as `lens.hlsl` has it): it
+/// How much of a spot dark glass leaves, by how bright it is: it
 /// turns down what's bright, so white words read.
 fn shade_table(look: &crate::lens::Look, light: bool) -> [f32; 17] {
     std::array::from_fn(|i| {
-        let t = ((i as f32 / 16.0 - 0.55) / (0.92 - 0.55)).clamp(0.0, 1.0);
+        let t = ((i as f32 / 16.0 - 0.7) / (1.0 - 0.7)).clamp(0.0, 1.0);
         if light { 1.0 } else { 1.0 - look.dim * t * t * (3.0 - 2.0 * t) }
     })
 }
 
-/// The curve each channel goes through after that: light glass lifts what's dark and is milky.
+/// The grey dark glass mixes in (see `material::MIST`).
+const MIST_GREY: f32 = 0.77;
+
+/// The curve each channel goes through after that: light glass lifts what's dark and is milky,
+/// dark glass is misty.
 fn tone_table(look: &crate::lens::Look, light: bool, channel: usize) -> [f32; 17] {
     let milk = [0.97, 0.97, 0.985][channel];
     std::array::from_fn(|i| {
@@ -394,8 +398,10 @@ fn tone_table(look: &crate::lens::Look, light: bool, channel: usize) -> [f32; 17
         if light && look.milk > 0.0 {
             let v = v + 0.18 * (1.0 - v) * (1.0 - v);
             v + (milk - v) * look.milk
-        } else {
+        } else if light {
             v
+        } else {
+            v + (MIST_GREY - v) * look.mist
         }
     })
 }
@@ -412,7 +418,13 @@ fn the_live_copy_is_shaded_as_the_lens_is() {
     // passes white.
     let dark = shade_table(&look, false);
     assert!(dark[0] == 1.0 && dark[8] == 1.0 && (dark[16] - 0.76).abs() < 1e-5);
-    assert!(shade_table(&look, true).iter().all(|v| *v == 1.0) && tone_table(&look, false, 0)[16] == 1.0);
+    assert!(shade_table(&look, true).iter().all(|v| *v == 1.0));
+    // Dark glass has a body of its own over black, and white behind it stays dark enough for white
+    // words; brighter behind is never darker in the glass.
+    let misty = |i: usize| { let v = i as f32 / 16.0 * dark[i]; v + (MIST_GREY - v) * look.mist };
+    assert!((tone_table(&look, false, 0)[0] - misty(0)).abs() < 1e-5 && misty(0) > 0.15 && misty(16) < 0.8);
+    assert!((1..17).all(|i| misty(i) >= misty(i - 1) - 0.01));
+    assert!(tone_table(&crate::lens::Look { mist: 0.0, ..look }, false, 0)[0] == 0.0);
     // (A matrix with no colour left in it gives how bright a spot is.)
     let grey = saturation(0.0);
     assert!(grey[0] == grey[1] && grey[1] == grey[2] && (grey[0] - LUMA[0]).abs() < 1e-6);

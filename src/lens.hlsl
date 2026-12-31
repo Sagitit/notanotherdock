@@ -135,7 +135,7 @@ float4 lens(Screen i) : SV_Target
     }
     col = saturate_colour(col, tone.x);
 
-    // The same shade as the live copy (`liquid::shade_table`). White words stay readable on dark
+    // White words stay readable on dark
     // glass: what's bright behind is turned down, colours kept.
     col *= 1.0 - tone.y * smoothstep(0.55, 0.92, dot(col, float3(0.2126, 0.7152, 0.0722)));
     // Light glass lifts what's dark, for dark words, and is milky.
@@ -145,11 +145,10 @@ float4 lens(Screen i) : SV_Target
         col = lerp(col, float3(0.97, 0.97, 0.985), tone.z);
     }
 
-    // Light gathered along the edge, from the top left and, fainter, from the far side, in the
+    // Light gathered along the edge, from above and, much fainter, from below, in the
     // colour of what's behind.
-    float facing = dot(n, float2(-0.64, -0.77));
-    float lit = facing > 0.0 ? facing * facing : 0.7 * facing * facing;
-    float glow = exp(-depth / (4.0 * s)) * (0.25 + 0.75 * lit);
+    float lit = n.y < 0.0 ? n.y * n.y : 0.15 * n.y * n.y;
+    float glow = exp(-depth / (3.0 * s)) * (0.25 + 0.75 * lit);
     float3 bright = saturate(saturate_colour(col, 1.15) * 1.2 + 0.3);
     col = lerp(col, bright, saturate(glow * tone.w));
 

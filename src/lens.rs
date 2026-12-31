@@ -23,6 +23,7 @@ pub struct Look {
     pub vivid: f32,
     pub bend: f32,
     pub dim: f32,
+    pub mist: f32,
     pub milk: f32,
     /// Light glass on the dock, under dark words.
     pub light: bool,
@@ -32,7 +33,7 @@ pub struct Look {
 
 impl Default for Look {
     fn default() -> Look {
-        Look { blur: 1.6, vivid: 1.6, bend: 24.0, dim: 0.24, milk: 0.18, light: false, panels_light: false }
+        Look { blur: 1.6, vivid: 1.6, bend: 24.0, dim: 0.24, mist: 0.24, milk: 0.18, light: false, panels_light: false }
     }
 }
 
