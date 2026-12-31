@@ -47,7 +47,7 @@ def sheet(name, frames, crop, scale=1, most=16):
         im.paste(Image.fromarray(a[y0:y1, x0:x1]).resize((w, h - 12), Image.LANCZOS), (0, h * i + 12)); d.text((2, h * i), f"{t * 1000:.0f} ms", fill="black")
     put(name, im)
 def named(p, *names):
-    for c, _ in auto.WalkControl(auto.GetRootControl(), maxDepth=4):
+    for c, _ in auto.WalkControl(auto.GetRootControl(), maxDepth=6):
         if c.ProcessId == p.pid and any(n.lower() in c.Name.lower() for n in names):
             r = c.BoundingRectangle; return (r.left, r.top, r.right, r.bottom)
 def offs(a, ref):
@@ -78,29 +78,36 @@ def go():
 go(); r.mainloop()
 """
 open(r"D:\mv.py", "w").write(move_src)
-def run(name, **cfg):
+tally = os.path.join(os.environ["TEMP"], "tally.txt")
+def run(name, edit, **cfg):
     json.dump({**base, 'show_in_recordings': False, 'liquid_bend': 24.0, 'liquid_blur': 1.3, 'liquid_vivid': 1.3, 'liquid_rim': 65.0, **cfg}, open(cfgd + r"\config.json", "w"))
     move(960, 300); p = subprocess.Popen([exe]); time.sleep(12); D = psutil.Process(p.pid); main = None
     def cost(what, secs=5, go=None):
-        a = threads(D); t = time.perf_counter(); gaps.clear()
+        a = threads(D); t = time.perf_counter(); gaps.clear(); w0 = time.time()
         while time.perf_counter() - t < secs:
             if go: go()
             else: time.sleep(.02)
         took = time.perf_counter() - t; b = threads(D); n = len(gaps); by = sorted(((v - a.get(k, 0), k) for k, v in b.items()), reverse=True)
-        print(f"OPEN {tag:4} {name:8} {what:24} pictures/s {n / took:5.1f} dock {100 * sum(v for v, _ in by) / took:5.1f}%  threads " + "  ".join(f"{k}{'*' if k == main else ''}:{called(k)} {100 * v / took:.0f}" for v, k in by[:5] if v > 0), flush=True)
+        print(f"OPEN {tag:4} {name:8} {what:24} pictures/s {n / took:5.1f} dock {100 * sum(v for v, _ in by) / took:5.1f}%  threads " + "  ".join(f"{k}{'*' if k == main else ''}:{called(k)} {100 * v / took:.0f}" for v, k in by[:3] if v > 0), flush=True)
+        try:
+            L = [l for l in open(tally, encoding="utf8", errors="replace").read().splitlines() if w0 + 1 < float(l.split()[0]) < time.time()]
+            for l in L[1:4]: print("   TALLY", l[14:900], flush=True)
+        except Exception as e: print("   no tally", e)
     def mover(*r): m = subprocess.Popen([sys.executable, r"D:\mv.py", *map(str, r)]); time.sleep(2.5); return m
     try:
         main = min(D.threads(), key=lambda t: psutil.Process(p.pid).create_time() and t.id).id
         where = named(p, "Quick Settings", "Control Center", "Ethernet", "Network", "Volume") or (1140, 1030, 1160, 1050); at = ((where[0] + where[2]) // 2, (where[1] + where[3]) // 2); print("button", where)
         def toggle(): click(*at); move(300, 700); time.sleep(2.5)
-        def glide(): k = time.perf_counter(); move(980 + (k * 200) % 320, 600 + (k * 90) % 330); time.sleep(.008)
+        def glide(): k = time.perf_counter(); move(edit[0] - 150 + (k * 200) % 320, edit[1] - 380 + (k * 90) % 330); time.sleep(.008)
         cost("closed still"); m = mover(700, 200, 700, 880); cost("closed, moving behind"); toggle(); cost("open, moving behind"); print("ZSHOT"); toggle(); m.kill(); time.sleep(1)
         m = mover(60, 100, 400, 400); cost("closed, moving elsewhere"); toggle(); cost("open, moving elsewhere"); toggle(); m.kill(); time.sleep(1)
-        toggle(); cost("open still"); cost("open, pointer over it", 5, glide); move(300, 700); time.sleep(1); cost("open still again")
-        click(1130, 978); move(300, 700); time.sleep(1.5); cost("editing"); cost("editing, pointer over it", 5, glide)
-        click(1130, 978); move(300, 700); time.sleep(1.5); cost("after Done")
+        toggle(); f = named(p, "Edit Controls"); edit = ((f[0] + f[2]) // 2, (f[1] + f[3]) // 2) if f else edit; print("edit at", f, edit); put("open" + name.replace(" ", ""), ImageGrab.grab()); cost("open still"); cost("open, pointer over it", 5, glide); move(300, 700); time.sleep(1); cost("open still again")
+        click(*edit); time.sleep(1.2); put("edit" + name.replace(" ", ""), ImageGrab.grab()); move(300, 700); time.sleep(.8); cost("editing"); cost("editing, pointer over it", 5, glide)
+        click(*edit); move(300, 700); time.sleep(1.5); cost("after Done")
+        for _ in range(3): click(*edit); time.sleep(1); click(*edit); time.sleep(1)
+        cost("just after", 3)
     except Exception: traceback.print_exc()
     print("alive", p.poll() is None, flush=True); p.kill(); time.sleep(2)
-run("bar off")
-run("bar on", top_bar=True)
+run("bar off", (1130, 978))
+run("bar on", (1744, 595), top_bar=True)
 log = os.path.join(os.environ["TEMP"], "HarborDock", "harbor-dock.log"); print(open(log, encoding="utf8", errors="replace").read()[-1500:] if os.path.exists(log) else "no log")
