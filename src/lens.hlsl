@@ -1,6 +1,6 @@
 // Liquid glass's lens (see lens.rs): one piece of glass at rest, drawn from the picture of the
 // screen behind it. Its edge is the rounded bevel of a thick slab: the light there is bent, so the
-// rim shows what lies just outside the glass, squeezed together, and lines behind it turn sharply.
+// rim shows what lies further in, and lines behind it run up to the edge and turn back there.
 // The middle is a soft frost of what is straight behind.
 
 Texture2D sharp : register(t0);
@@ -124,7 +124,8 @@ float4 lens(Screen i) : SV_Target
     else
     for (int k = 0; k < 3; k++)
     {
-        float2 from = p + n * shift * spread[k];
+        // (Inwards, as in slab.rs, and never past the middle.)
+        float2 from = p - n * min(shift * spread[k], max(min(half_.x, half_.y) - depth, 0.0));
         // (Flipped on screen: read what's behind where each spot will show.)
         if (clear.z > 0.5)
             from.x = 2.0 * mid.x - from.x;

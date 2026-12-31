@@ -3831,7 +3831,7 @@ impl Rounded {
             if let (true, Some(a)) = (brush.cast::<CompositionBackdropBrush>().is_ok(), area.as_ref()) {
                 let size = panel.Size()?;
                 let place = panel_place(gfx, self.inside.as_ref(), a)?;
-                crate::slab::fill(c, sprite, panel, &a.visual.cast()?, &place, (r, (size.X, size.Y), scale), material.bend, &|_| Ok(mask.clone()))?;
+                crate::slab::fill(c, sprite, panel, &a.visual.cast()?, &place, (r, (size.X, size.Y), scale), material.bend, &|part| crate::rim::cut(gfx, r, &mask, part, &follow))?;
                 under = Some(sprite.clone());
             } else if brush.cast::<CompositionBackdropBrush>().is_ok() {
                 // Windows' mask brush won't take the blur: an alpha-mask effect will.
@@ -4072,7 +4072,7 @@ impl Shards {
                     scale: ["1", "1"],
                     with: on,
                 };
-                crate::slab::fill(c, &body, &holder, &area.visual.cast()?, &place, (r, (w, h), s), f32::from_bits(self.look.1), &|_| Ok(mask.clone()))?;
+                crate::slab::fill(c, &body, &holder, &area.visual.cast()?, &place, (r, (w, h), s), f32::from_bits(self.look.1), &|part| crate::rim::cut(gfx, r, &mask, part, &|_| {}))?;
             }
             None => body.SetBrush(&crate::effects::vivid_masked(c, &c.CreateHostBackdropBrush()?.cast()?, &mask, 1.7)?)?,
         }

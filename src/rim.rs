@@ -8,7 +8,7 @@
 
 use crate::gfx::Gfx;
 use crate::slab::Part;
-use windows::UI::Composition::{CompositionNineGridBrush, CompositionStretch, ContainerVisual, SpriteVisual, VisualCollection};
+use windows::UI::Composition::{CompositionBrush, CompositionNineGridBrush, CompositionStretch, ContainerVisual, SpriteVisual, VisualCollection};
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::core::*;
 
@@ -155,27 +155,44 @@ pub const FADING: f32 = 0.6;
 /// side and the inset.
 fn fading_pixels(r: f32, s: f32, part: Part) -> (Vec<u8>, u32, f32) {
     let band = crate::slab::band(r, r, s);
-    let k = r.max(band).ceil().max(1.0) + 1.0;
+    cut_pixels(r, r.max(band), part, &|depth| {
+        let rim = (1.0 - depth / band).max(0.0);
+        FADING * rim * rim
+    })
+}
+
+/// The shape of a piece with corners `r` round, or a ring along its edge, as strong as `by` says
+/// for how far in a spot is; nothing changes any more `room` px in.
+fn cut_pixels(r: f32, room: f32, part: Part, by: &dyn Fn(f32) -> f32) -> (Vec<u8>, u32, f32) {
+    let k = room.ceil().max(1.0) + 1.0;
     let side = 2 * k as u32 + 1;
     let half = side as f32 / 2.0;
-    let ends = crate::slab::rim(band);
     let mut out = vec![0u8; (side * side * 4) as usize];
     for (i, px) in out.chunks_exact_mut(4).enumerate() {
-        let (x, y) = ((i as u32 % side) as f32 + 0.5 - half, (i as u32 / side) as f32 + 0.5 - half);
-        // (The outermost part ends at straight lines, as the nine-grid that draws it does.)
-        let in_rim = half - x.abs().max(y.abs()) < ends;
-        if (part == Part::Rim && !in_rim) || (part == Part::Inside && in_rim) {
-            continue;
-        }
-        let d = outside(x, y, half, r).0;
-        let rim = (1.0 - (-d).max(0.0) / band).max(0.0);
-        px.fill(((0.5 - d).clamp(0.0, 1.0) * FADING * rim * rim * 255.0).round() as u8);
+        let d = outside((i as u32 % side) as f32 + 0.5 - half, (i as u32 / side) as f32 + 0.5 - half, half, r).0;
+        let depth = (-d).max(0.0);
+        let there = match part {
+            Part::All => 1.0,
+            Part::Ring(ring) => {
+                let t = ((depth - ring.full) / (ring.gone - ring.full).max(0.1)).clamp(0.0, 1.0);
+                1.0 - t * t * (3.0 - 2.0 * t)
+            }
+        };
+        px.fill(((0.5 - d).clamp(0.0, 1.0) * there * by(depth) * 255.0).round() as u8);
     }
     (out, side, k)
 }
 
 pub fn fading(gfx: &Gfx, r: f32, s: f32, part: Part) -> Result<CompositionNineGridBrush> {
     stretched(gfx, fading_pixels(r, s, part))
+}
+
+/// The cut of `part` of a whole piece of glass, whose shape is `mask`. `each` as for `lit_edge`.
+pub fn cut(gfx: &Gfx, r: f32, mask: &CompositionBrush, part: Part, each: &dyn Fn(&CompositionNineGridBrush)) -> Result<CompositionBrush> {
+    let Part::Ring(ring) = part else { return Ok(mask.clone()) };
+    let nine = stretched(gfx, cut_pixels(r, r.max(ring.gone), part, &|_| 1.0))?;
+    each(&nine);
+    nine.cast()
 }
 
 fn stretched(gfx: &Gfx, (px, side, inset): (Vec<u8>, u32, f32)) -> Result<CompositionNineGridBrush> {

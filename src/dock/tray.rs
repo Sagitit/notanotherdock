@@ -266,7 +266,7 @@ impl Dock {
             with: vec![("w", self.gfx.root.cast()?)],
         };
         let size = (4.0 * b.r, self.metrics().plate_h);
-        crate::slab::fill(&self.gfx.compositor, &b.body, &b.plate, &liquid.visual.cast()?, &place, (b.r, size, b.s), self.cfg.appearance.liquid_bend, &|_| Ok(b.mask.clone()))
+        crate::slab::fill(&self.gfx.compositor, &b.body, &b.plate, &liquid.visual.cast()?, &place, (b.r, size, b.s), self.cfg.appearance.liquid_bend, &|part| crate::rim::cut(&self.gfx, b.r, &b.mask, part, &|_| {}))
     }
 
     /// Every piece of the dock's glass again, bent as the slider is now.
