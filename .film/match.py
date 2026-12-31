@@ -67,7 +67,7 @@ def pump(secs):
     step("pump", sys._getframe(1).f_lineno); t = time.time()
     while time.time() - t < secs: root.update(); time.sleep(.01)
 def front(h):
-    u.keybd_event(18, 0, 0, 0); u.SetForegroundWindow(H(h)); u.keybd_event(18, 0, 2, 0)
+    u.keybd_event(0xE8, 0, 0, 0); u.keybd_event(0xE8, 0, 2, 0); u.SetForegroundWindow(H(h))
 
 p = subprocess.Popen([exe], env=dict(os.environ, HARBOR_LIQUID_TEST="1")); u.SetCursorPos(960, 500); pump(14)
 try:
