@@ -159,6 +159,15 @@ impl Quick {
 
 /// One moving symbol and one column of text. Give the symbol room before bringing
 /// the caption up from below, then centre the words under it as the second row opens.
+/// The arrow on the side of a tile that both switches and opens a submenu: nothing on one that
+/// only does one of them, or is too small for two.
+pub(super) fn opener(item: crate::tiles::Item, r: D2D_RECT_F) -> D2D_RECT_F {
+    if !super::sub::switches(item) || r.right - r.left < 80.0 {
+        return D2D_RECT_F::default();
+    }
+    D2D_RECT_F { left: r.right - 28.0, ..r }
+}
+
 pub(super) struct Face {
     pub icon: D2D_RECT_F,
     pub name: Option<D2D_RECT_F>,

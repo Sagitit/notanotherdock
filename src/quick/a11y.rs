@@ -17,7 +17,13 @@ pub(super) static SURFACE: Surface = Surface {
     arrive: a11y::nothing,
     leave: a11y::nothing,
     open: |_| is_open(),
-    back: a11y::stays,
+    // (Esc goes back from a submenu first.)
+    back: |_| with(|c| {
+        let open = c.open_sub().is_some();
+        c.hide_sub();
+        open
+    })
+    .unwrap_or(false),
 };
 
 impl Quick {
@@ -101,6 +107,9 @@ impl Quick {
         if !self.open {
             return Vec::new();
         }
+        if self.sub.is_some() {
+            return self.sub_nodes();
+        }
         let mut nodes: Vec<Node> = self.a11y_hits()
             .into_iter()
             .map(|hit| {
@@ -108,7 +117,12 @@ impl Quick {
                 // As it's drawn: circles and pills, less round when two places tall.
                 let round = if self.soft { soft::corner(self.rect(hit), self.s) } else { 4.0 * self.s };
                 let key = self.a11y_key(hit);
-                let node = |role, name: String| Node::new(key, role, name, rect).round(round);
+                // (A control with a submenu says how to get at it.)
+                let more = !self.editing && matches!(hit, Hit::Tile(_)) && self.item_of(hit).is_some_and(|i| sub::page_of(i).is_some());
+                let node = |role, name: String| {
+                    let node = Node::new(key, role, name, rect).round(round);
+                    if more { node.help(crate::lang::t("The menu key shows more")) } else { node }
+                };
                 match hit {
                     Hit::Tile(i) => {
                         let Some(&tile) = self.tiles.get(i) else { return node(Role::Button, String::new()) };
@@ -148,7 +162,10 @@ impl Quick {
                         n
                     }
                     Hit::Devices(Slider::Mic) => node(Role::Button, crate::lang::t(words::CHOOSE_MIC).into()),
+                    Hit::Devices(Slider::Brightness(_)) => node(Role::Button, crate::lang::t("Display").into()),
                     Hit::Devices(_) => node(Role::Button, crate::lang::t(words::CHOOSE_SPEAKERS).into()),
+                    // (Not in the list: a control's menu key opens its submenu.)
+                    Hit::Open(_) | Hit::More(_) => node(Role::Button, String::new()),
                     Hit::Battery => {
                         let (charge, plugged) = self.battery().unwrap_or_default();
                         node(Role::Button, crate::lang::t(words::BATTERY).into()).value(words::battery(charge, plugged))
@@ -248,6 +265,13 @@ fn item_name(item: Item) -> String {
 }
 
 fn act(_: HWND, key: u64, act: Act) {
+    if with(|c| c.open_sub().is_some()) == Some(true) {
+        if with(|c| c.sub_act(key, act)) == Some(true) {
+            follow_up();
+        }
+        return;
+    }
+    // (A button's menu key opens its submenu, as a right-click does.)
     let found = with(|c| c.a11y_hits().into_iter().find(|&h| c.a11y_key(h) == key)).flatten();
     let Some(hit) = found else { return };
     // Where its middle is, as a click there would be.

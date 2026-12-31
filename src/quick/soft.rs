@@ -188,6 +188,18 @@ fn a_pulled_corner_follows_between_the_sizes_and_resists_past_them() {
 }
 
 /// The corner you pull to resize the control in `r`.
+/// The part of a control that opens its submenu rather than switching it: its name.
+pub(super) fn opener(item: crate::tiles::Item, r: D2D_RECT_F, size: Size) -> D2D_RECT_F {
+    if !super::sub::switches(item) {
+        return D2D_RECT_F::default();
+    }
+    match size {
+        Size::Medium => D2D_RECT_F { left: r.left + (r.bottom - r.top), ..r },
+        Size::Large => D2D_RECT_F { top: (r.top + r.bottom) / 2.0, ..r },
+        _ => D2D_RECT_F::default(),
+    }
+}
+
 pub(super) fn grip(r: D2D_RECT_F) -> D2D_RECT_F {
     at(r.right - 22.0, r.bottom - 22.0, 28.0, 28.0)
 }
@@ -473,27 +485,27 @@ impl Glide {
     }
 }
 
-struct Pen<'a> {
-    ctx: &'a ID2D1DeviceContext,
+pub(super) struct Pen<'a> {
+    pub(super) ctx: &'a ID2D1DeviceContext,
     write: &'a IDWriteFactory,
     s: f32,
     /// How far down it all goes (pixels).
     lift: f32,
     /// How strong the glass asked for next is.
-    alpha: std::cell::Cell<f32>,
+    pub(super) alpha: std::cell::Cell<f32>,
     /// Words on the desktop itself are dark (it's light there).
     dark_words: bool,
     /// The controls are of light glass, with dark words.
     light: bool,
     /// The glass asked for so far: it's not drawn here but laid behind the picture.
-    pieces: RefCell<Vec<Shard>>,
+    pub(super) pieces: RefCell<Vec<Shard>>,
 }
 
 #[derive(Clone, Copy)]
-struct Type {
-    size: f32,
-    bold: bool,
-    centred: bool,
+pub(super) struct Type {
+    pub(super) size: f32,
+    pub(super) bold: bool,
+    pub(super) centred: bool,
 }
 
 impl Pen<'_> {
@@ -502,23 +514,23 @@ impl Pen<'_> {
     }
 
     /// The colour of words and symbols on the glass.
-    fn ink(&self, a: f32) -> D2D1_COLOR_F {
+    pub(super) fn ink(&self, a: f32) -> D2D1_COLOR_F {
         if self.light { hex(0x000000, a * 0.85) } else { hex(0xFFFFFF, a) }
     }
 
     /// A wash of `a` over the glass that stands out from it: light on dark glass, dark on light.
-    fn wash(&self, a: f32) -> D2D1_COLOR_F {
+    pub(super) fn wash(&self, a: f32) -> D2D1_COLOR_F {
         if self.light { hex(0x000000, a * 0.55) } else { hex(0xFFFFFF, a) }
     }
 
-    fn fill(&self, r: D2D_RECT_F, round: f32, c: D2D1_COLOR_F) -> Result<()> {
+    pub(super) fn fill(&self, r: D2D_RECT_F, round: f32, c: D2D1_COLOR_F) -> Result<()> {
         let round = round.min((r.bottom - r.top) / 2.0).min((r.right - r.left) / 2.0);
         unsafe { self.ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: round, radiusY: round }, &self.brush(c)?) };
         Ok(())
     }
 
     /// A piece of clear glass, a little dark so that white words stand out on it.
-    fn glass(&self, r: D2D_RECT_F, round: f32, hovered: bool, held: bool) -> Result<()> {
+    pub(super) fn glass(&self, r: D2D_RECT_F, round: f32, hovered: bool, held: bool) -> Result<()> {
         let moved = D2D_RECT_F { top: r.top + self.lift, bottom: r.bottom + self.lift, ..r };
         self.pieces.borrow_mut().push(Shard { alpha: self.alpha.get(), ..Shard::new(moved, round, plate(self.light)) });
         match (hovered, held) {
@@ -559,12 +571,12 @@ impl Pen<'_> {
         Ok(())
     }
 
-    fn symbol(&self, symbol: Symbol, r: D2D_RECT_F, size: f32, c: D2D1_COLOR_F) -> Result<()> {
+    pub(super) fn symbol(&self, symbol: Symbol, r: D2D_RECT_F, size: f32, c: D2D1_COLOR_F) -> Result<()> {
         symbols::draw(self.ctx, symbol, r, size * self.s, &self.brush(c)?.cast()?)
     }
 
     /// How wide `t` is set in `look`, in pixels.
-    fn width(&self, t: &str, look: Type) -> f32 {
+    pub(super) fn width(&self, t: &str, look: Type) -> f32 {
         unsafe {
             let weight = if look.bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
             let wide: Vec<u16> = t.encode_utf16().collect();
@@ -576,7 +588,7 @@ impl Pen<'_> {
         }
     }
 
-    fn text(&self, t: &str, r: D2D_RECT_F, look: Type, c: D2D1_COLOR_F) -> Result<()> {
+    pub(super) fn text(&self, t: &str, r: D2D_RECT_F, look: Type, c: D2D1_COLOR_F) -> Result<()> {
         unsafe {
             let weight = if look.bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
             let fmt = self.write.text_format(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, look.size * self.s, crate::lang::locale())?;
@@ -628,7 +640,7 @@ fn icon_place(dims: (f32, f32), now: (f32, f32), s: f32) -> [f32; 5] {
     }
 }
 
-const NAME: Type = Type { size: 13.0, bold: true, centred: false };
+pub(super) const NAME: Type = Type { size: 13.0, bold: true, centred: false };
 const DETAIL: Type = Type { size: 12.0, bold: false, centred: false };
 const SMALL: Type = Type { size: 11.0, bold: false, centred: true };
 
@@ -943,6 +955,12 @@ impl Quick {
             Slider::Mic => crate::lang::t("Microphone").into(),
         };
         pen.text(&title, D2D_RECT_F { left: card.left + 16.0 * s, top: card.top + 9.0 * s, right: card.right - 16.0 * s, bottom: card.top + 27.0 * s }, NAME, pen.ink(0.95))?;
+        // (The arrow after the name: it opens the submenu.)
+        if !self.editing {
+            let after = card.left + 16.0 * s + pen.width(&title, NAME) + 5.0 * s;
+            let at = D2D_RECT_F { left: after, right: after + 12.0 * s, top: card.top + 12.0 * s, bottom: card.top + 24.0 * s };
+            pen.symbol(Symbol::Right, at, 10.0, pen.ink(0.55))?;
+        }
         let line = self.line(sl);
         let h = line.bottom - line.top;
         let end = line.left + (line.right - line.left) * v;
@@ -1139,7 +1157,7 @@ impl Quick {
         Ok(())
     }
 
-    fn pen<'a>(&'a self, ctx: &'a ID2D1DeviceContext, lift: f32) -> Pen<'a> {
+    pub(super) fn pen<'a>(&'a self, ctx: &'a ID2D1DeviceContext, lift: f32) -> Pen<'a> {
         Pen { ctx, write: &self.dwrite, s: self.s, lift, alpha: std::cell::Cell::new(1.0), dark_words: crate::topbar::dark_words(self.stage.panel()), light: !crate::settings::popup_dark(), pieces: RefCell::default() }
     }
 
@@ -1704,7 +1722,7 @@ impl Quick {
 
 /// A brightness slider's name: with more than one display, a number says which one (left to
 /// right, counted among the brightness sliders).
-fn display_title(sliders: &[Slider], sl: Slider) -> String {
+pub(super) fn display_title(sliders: &[Slider], sl: Slider) -> String {
     let screens = || sliders.iter().filter(|x| matches!(x, Slider::Brightness(_)));
     match screens().position(|&x| x == sl) {
         Some(i) if screens().count() > 1 => crate::lang::tf("Display {}", &[&(i + 1)]),

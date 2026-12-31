@@ -2,7 +2,7 @@
 //! resources, stocks, batteries, Steam), each in its own glass island beside the apps.
 
 pub mod battery;
-mod bluetooth;
+pub(crate) mod bluetooth;
 pub mod files;
 pub mod fizz;
 pub mod flow;

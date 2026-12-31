@@ -73,8 +73,10 @@ impl Menu {
                     Entry::Panel(panel) => Node::new(a11y::id(PANEL, 0), Role::Text, &panel.spoken(), rect),
                     _ => continue,
                 },
-                Entry::Field { text, hint, .. } => {
+                Entry::Field { text, hint, secret, .. } => {
                     let now = self.editing.as_ref().map(|e| e.1.text().to_string()).unwrap_or_else(|| text.clone());
+                    // (A password isn't read out.)
+                    let now = if *secret { "\u{2022}".repeat(now.chars().count()) } else { now };
                     node(Role::Edit, hint).value(now)
                 }
                 Entry::Rich { title, detail, .. } => node(Role::MenuItem, title).help(detail.clone()),

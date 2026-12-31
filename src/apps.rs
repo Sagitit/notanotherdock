@@ -403,6 +403,11 @@ pub fn runs(pid: u32, exe: &str) -> bool {
     pid != 0 && !exe.is_empty() && process_info(pid).exe.eq_ignore_ascii_case(exe)
 }
 
+/// The full path of the program process `pid` runs (empty if Windows won't say).
+pub fn exe_of(pid: u32) -> String {
+    process_info(pid).exe
+}
+
 fn process_info(pid: u32) -> ProcInfo {
     unsafe {
         let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
