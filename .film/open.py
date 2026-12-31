@@ -95,19 +95,34 @@ def run(name, edit, **cfg):
         except Exception as e: print("   no tally", e)
     def mover(*r): m = subprocess.Popen([sys.executable, r"D:\mv.py", *map(str, r)]); time.sleep(2.5); return m
     try:
-        main = min(D.threads(), key=lambda t: psutil.Process(p.pid).create_time() and t.id).id
-        where = named(p, "Quick Settings", "Control Center", "Ethernet", "Network", "Volume") or (1140, 1030, 1160, 1050); at = ((where[0] + where[2]) // 2, (where[1] + where[3]) // 2); print("button", where)
-        def toggle(): click(*at); move(300, 700); time.sleep(2.5)
-        def glide(): k = time.perf_counter(); move(edit[0] - 150 + (k * 200) % 320, edit[1] - 380 + (k * 90) % 330); time.sleep(.008)
-        cost("closed still"); m = mover(700, 200, 700, 880); cost("closed, moving behind"); toggle(); cost("open, moving behind"); print("ZSHOT"); toggle(); m.kill(); time.sleep(1)
-        m = mover(60, 100, 400, 400); cost("closed, moving elsewhere"); toggle(); cost("open, moving elsewhere"); toggle(); m.kill(); time.sleep(1)
-        toggle(); f = named(p, "Edit Controls"); edit = ((f[0] + f[2]) // 2, (f[1] + f[3]) // 2) if f else edit; print("edit at", f, edit); put("open" + name.replace(" ", ""), ImageGrab.grab()); cost("open still"); cost("open, pointer over it", 5, glide); move(300, 700); time.sleep(1); cost("open still again")
-        click(*edit); time.sleep(1.2); put("edit" + name.replace(" ", ""), ImageGrab.grab()); move(300, 700); time.sleep(.8); cost("editing"); cost("editing, pointer over it", 5, glide)
-        click(*edit); move(300, 700); time.sleep(1.5); cost("after Done")
-        for _ in range(3): click(*edit); time.sleep(1); click(*edit); time.sleep(1)
-        cost("just after", 3)
+        main = min(D.threads(), key=lambda t: t.id).id
+        def spot(*n): r = named(p, *n); print(n, r); return r and ((r[0] + r[2]) // 2, (r[1] + r[3]) // 2)
+        def toggle(at): click(*at); move(300, 700); time.sleep(2.2)
+        def glide(): k = time.perf_counter(); move(edit[0] - 150 + (k * 200) % 320, edit[1] - 380 + (k * 90) % 330)
+        cc = spot("Control Center", "Quick Settings") or ((1750, 15) if cfg else (1121, 1040)); cost("closed still")
+        if cfg:
+            net = spot("Ethernet", "Network"); toggle(net); cost("network menu, still"); toggle(net)
+        m = mover(700, 200, 700, 880); toggle(cc); cost("open, moving behind"); toggle(cc); m.kill(); time.sleep(1)
+        toggle(cc); f = spot("Edit Controls"); edit = f or edit; put("open" + name.replace(" ", ""), ImageGrab.grab())
+        cost("open still"); cost("open, pointer over it", 5, lambda: (glide(), time.sleep(.008)))
+        def flip(): click(*edit); time.sleep(.75)
+        cost("edit on, off, on, off", 6, flip); move(300, 700); time.sleep(1); cost("open still again", 3)
     except Exception: traceback.print_exc()
     print("alive", p.poll() is None, flush=True); p.kill(); time.sleep(2)
 run("bar off", (1130, 978))
-run("bar on", (1744, 595), top_bar=True)
+run("bar on", (1760, 480), top_bar=True)
+# How it looks as it opens, over the stripes.
+json.dump({**base, 'show_in_recordings': True, 'top_bar': True, 'liquid_bend': 24.0, 'liquid_blur': .3, 'liquid_vivid': 1.3, 'liquid_rim': 65.0}, open(cfgd + r"\config.json", "w"))
+move(960, 300); p = subprocess.Popen([exe]); time.sleep(12)
+try:
+    for what, names in (("cc", ("Control Center", "Quick Settings")), ("net", ("Ethernet", "Network"))):
+        r = named(p, *names); at = ((r[0] + r[2]) // 2, (r[1] + r[3]) // 2); move(*at); time.sleep(.5); out = []
+        threading.Thread(target=lambda: (time.sleep(.15), click(*at)), daemon=True).start()
+        fr = film((1320, 0, 1920, 620), 1.6); sheet(what + "opening", fr[len(fr) // 5:], (0, 0, 600, 620), .5, 10)
+        if what == "cc":
+            e = named(p, "Edit Controls")
+            if e: threading.Thread(target=lambda: (time.sleep(.1), click((e[0] + e[2]) // 2, (e[1] + e[3]) // 2)), daemon=True).start(); fr = film((1320, 0, 1920, 900), 1.5); sheet("ccedit", fr[len(fr) // 4:], (0, 0, 600, 900), .5, 8); 
+        put(what + "still", ImageGrab.grab((1120, 0, 1920, 900))); click(*at); time.sleep(1.5)
+except Exception: traceback.print_exc()
+p.kill()
 log = os.path.join(os.environ["TEMP"], "HarborDock", "harbor-dock.log"); print(open(log, encoding="utf8", errors="replace").read()[-1500:] if os.path.exists(log) else "no log")
