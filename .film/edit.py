@@ -27,6 +27,7 @@ open(cfgd + r"\run-without-installing.txt", "w").write(os.path.abspath(exe)); op
 full = look == "full"
 tiles = "wifi bluetooth power-mode night-light mute dark-mode".split() + ("snip project cast accessibility live-captions".split() if full else [])
 open(cfgd + r"\quick-tiles.txt", "w").write("\n".join(tiles) + "\n")
+if look != "full": open(cfgd + r"\quick-layout.txt", "w").write("playing-at 1\nplaying large 2 0\nwifi medium 0 0\nbluetooth medium 0 1\npower-mode small 0 2\nnight-light small 1 2\nmute small 2 2\ndark-mode small 3 2\n")
 def put(name, im, q=72):
     b = io.BytesIO(); im.convert("RGB").save(b, "JPEG", quality=q); s = base64.b64encode(b.getvalue()).decode()
     for i in range(0, len(s), 4000): print("ZPIC", name, i // 4000, s[i:i + 4000], flush=True)
@@ -61,16 +62,16 @@ p = subprocess.Popen([exe], env=dict(os.environ, HARBOR_LIQUID_TEST="1")); time.
 try:
     ar = look == "rtl"
     if ar: print("NODES", {k.encode("unicode_escape").decode(): v for k, v in nodes(p).items()})
-    n = nodes(p); print("dock", list(n) if not ar else len(n))
-    click(find(p, "Quick Settings", "Control Center", "Ethernet", "Network", "Volume", "الإعدادات السريعة", "الشبكة", "مستوى الصوت")); time.sleep(2)
+    n = nodes(p); print("dock", [k.encode("ascii", "replace").decode() for k in n])
+    click(find(p, *(["Quick Settings"] if look == "bar" else []), *([] if look == "bar" else ["Volume"]), *[] if look == "bar" else ["Quick Settings", "Control Center", "Network, sound", "Ethernet", "Network", "Volume", "الإعدادات السريعة", "الشبكة", "مستوى الصوت"])); time.sleep(2)
     click(find(p, "Edit buttons", "تعديل", "تحرير")); time.sleep(1.5); move(960, 100); time.sleep(.4)
     n = {k: v for k, v in nodes(p).items() if not ar}; print("panel", n)
     power = lambda: find(p, "Remove Power mode", "إزالة وضع الطاقة")
     night = lambda: find(p, "Remove Night light", "إزالة الإضاءة الليلية")
     r = power(); print("power", r, "night", night())
-    box = (max(0, r[0] - (330 if ar else 60)), 0, 0, 1080); box = (box[0], 0, min(1920, box[0] + 440), 1080); t0 = time.time()
+    box = (max(0, r[0] - (215 if ar else 290 if look == "win" else 60)), 0, 0, 1080); box = (box[0], 0, min(1920, box[0] + 440), 1080); t0 = time.time()
     cell = r[2] - r[0]; step = night()[0] - r[0]; print("cell", cell, step)
-    down_by = 96 * cell / 96 if look == "win" else abs(step)
+    step = 108 if look == "win" else step; down_by = 96 if look == "win" else abs(step)
     # Grow by the corner.
     def corner():
         r = power(); return (r[0] + 7 if ar else r[2] - 7, r[3] - 7)
@@ -85,7 +86,7 @@ try:
     def carry(tag, to):
         r = night(); a = ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2); move(*a); time.sleep(.2); down()
         go(tag + "-1carry", *to(a), .7); wait(tag + "-2held", .5); up(); wait(tag + "-3let-go", .7); print(tag, night(), power())
-    carry("l-down", lambda a: (a[0] + step * 2, a[1] + down_by)); carry("m-gap", lambda a: (a[0] - step, a[1])); carry("n-back", lambda a: (a[0] - step, a[1] - down_by))
+    carry("l-down", lambda a: (a[0] + step * 2, a[1] + down_by)); carry("m-gap", lambda a: (a[0] - step * 2, a[1] - down_by))
     mute = find(p, "Remove Mute", "إزالة كتم"); carry("o-swap", lambda a: ((mute[0] + mute[2]) / 2, (mute[1] + mute[3]) / 2))
     n = nodes(p)
     if not ar: print("end", {k: v for k, v in n.items() if "Remove" in k})

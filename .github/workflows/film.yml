@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{ look: soft, ver: new }, { look: win, ver: new }, { look: bar, ver: new }, { look: full, ver: new }, { look: rtl, ver: new }, { look: soft, ver: old }]
+        include: [{ look: soft, ver: new }, { look: win, ver: new }, { look: bar, ver: new }, { look: rtl, ver: new }, { look: soft, ver: old }]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with: { persist-credentials: false, fetch-depth: 0 }
