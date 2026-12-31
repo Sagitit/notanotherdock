@@ -69,6 +69,8 @@ const TIMER_EDIT: usize = 3;
 /// A carried control has stayed over a place that's taken.
 const TIMER_AIM: usize = 4;
 const DWELL: u32 = 120;
+/// The carry window goes, a moment after what was on it.
+const TIMER_CARRY: usize = 5;
 /// How long that change takes (ms).
 fn edit_ms() -> f32 {
     crate::motion::msf(420.0, crate::motion::Kind::Popup)
@@ -3548,6 +3550,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                             }
                             c.draw();
                         }
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_TIMER if wp.0 == TIMER_CARRY => {
+                let _ = KillTimer(hwnd, TIMER_CARRY);
+                with(|c| {
+                    if c.held_drawn.borrow().is_none() {
+                        c.carry.hide();
                     }
                 });
                 LRESULT(0)

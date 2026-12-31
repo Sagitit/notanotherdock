@@ -1617,6 +1617,7 @@ impl Quick {
     pub(super) fn show_win_held(&self, r: D2D_RECT_F, size: (i32, i32)) {
         self.carry.shards.borrow_mut().show(&self.carry.gfx, &self.carry.root, &[]);
         let _ = self.carry.sprite.SetOpacity(1.0);
+        let _ = self.carry.root.SetIsVisible(true);
         self.carry.place(self.carry_at(r), size);
         *self.held_drawn.borrow_mut() = Some(Held { size: (r.right - r.left, r.bottom - r.top) });
     }
@@ -1661,6 +1662,7 @@ impl Quick {
         self.carry.root.SetOffset(windows::Foundation::Numerics::Vector3 { X: 0.0, Y: 0.0, Z: 0.0 })?;
         self.carry.shards.borrow_mut().show(&self.carry.gfx, &self.carry.root, &pieces);
         self.carry.sprite.SetOpacity(1.0)?;
+        self.carry.root.SetIsVisible(true)?;
         self.carry.place(self.carry_at(r), (w as i32, h as i32));
         *self.held_drawn.borrow_mut() = Some(Held { size: (r.right - r.left, r.bottom - r.top) });
         Ok(())
@@ -1687,7 +1689,10 @@ impl Quick {
 
     pub(super) fn hide_held(&self) {
         if self.held_drawn.borrow_mut().take().is_some() {
-            self.carry.hide();
+            // Off the screen together with the panel's own picture of it coming on: a window
+            // hides at once, and the control would be nowhere until that picture shows.
+            let _ = self.carry.root.SetIsVisible(false);
+            unsafe { SetTimer(self.hwnd, super::TIMER_CARRY, 150, None) };
         }
     }
 
