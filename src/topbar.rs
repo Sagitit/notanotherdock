@@ -1910,15 +1910,15 @@ impl Bar {
                         scale: ["1", "1"],
                         with: Vec::new(),
                     };
-                    let mask: CompositionBrush = crate::rim::fading(&self.gfx, key.1, key.2)?.cast()?;
+                    let mask = |part| crate::rim::fading(&self.gfx, key.1, key.2, part)?.cast::<CompositionBrush>();
                     body.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
-                    body.SetBrush(&crate::slab::body(&c, &host, &area.visual.cast()?, &place, (key.1, (rect[2], rect[3]), key.2), bend, &mask)?)?;
+                    crate::slab::fill(&c, &body, &host, &area.visual.cast()?, &place, (key.1, (rect[2], rect[3]), key.2), bend, &mask)?;
                     crate::rim::sheen(&self.gfx, &host.Children()?, &body, key.1, key.2, &|_| {})?.SetOpacity(crate::rim::FADING)?;
                     if !self.shown.ink {
                         // Turned down on dark glass, to sit with the bar's own shade.
                         let shade = c.CreateMaskBrush()?;
                         shade.SetSource(&c.CreateColorBrushWithColor(crate::gfx::color((0, 0, 0, 255)))?)?;
-                        shade.SetMask(&mask)?;
+                        shade.SetMask(&mask(crate::slab::Part::All)?)?;
                         let over = c.CreateSpriteVisual()?;
                         over.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
                         over.SetBrush(&shade)?;

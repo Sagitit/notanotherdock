@@ -100,8 +100,16 @@ def run(way, live, moving):
         if not live and not moving: put(f"cc{way}", ImageGrab.grab((960, 480, 1320, 1010)).resize((1080, 1590)))
     except Exception: traceback.print_exc()
     if mover: mover.kill()
+    lines = open(os.path.join(os.environ["TEMP"], "HarborDock", "harbor-dock.log"), encoding="utf8", errors="replace").read().splitlines(); print("\n".join(l for l in lines if "TIMED" in l or "couldn" in l)); open(os.path.join(os.environ["TEMP"], "HarborDock", "harbor-dock.log"), "w").close()
     print("alive", p.poll() is None, flush=True); p.kill(); time.sleep(3)
-for way in ([0, 1, 2, 3, 4] if tag == "new" else [0]):
+for way in ([0]):
     for live, moving in ((False, False), (True, False), (True, True)): run(way, live, moving)
+
+# How it looks with the settings at home, over a photo.
+import glob
+photos = sorted(glob.glob(r"C:\Windows\Web\**\*.jpg", recursive=True), key=os.path.getsize); print("photos", photos)
+if photos:
+    Image.open(photos[-1]).convert("RGB").resize((1920, 1080)).save(r"D:\photo.bmp"); u.SystemParametersInfoW(20, 0, r"D:\photo.bmp", 3); time.sleep(2)
+    base.update(liquid_bend=24.0, liquid_blur=1.0, liquid_vivid=1.55); run("photo", False, False)
 log = os.path.join(os.environ["TEMP"], "HarborDock", "harbor-dock.log")
 print(open(log, encoding="utf8", errors="replace").read()[-1500:] if os.path.exists(log) else "no log")

@@ -8,6 +8,7 @@
 //! - a faint dark hairline right at the edge, which keeps the shape clear over pale backgrounds.
 
 use crate::gfx::Gfx;
+use crate::slab::Part;
 use windows::UI::Composition::{CompositionNineGridBrush, CompositionStretch, ContainerVisual, SpriteVisual, VisualCollection};
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::core::*;
@@ -177,23 +178,31 @@ fn shadow_pixels(r: f32, s: f32) -> (Vec<u8>, u32, f32) {
 pub const FADING: f32 = 0.6;
 
 /// The cut of glass that shows only at its edge, fading inwards over the bend: what the piece
-/// lies on shows through its middle. Its picture's side and the inset.
-fn fading_pixels(r: f32, s: f32) -> (Vec<u8>, u32, f32) {
+/// lies on shows through its middle. Only `part` of it, for glass drawn in parts. Its picture's
+/// side and the inset.
+fn fading_pixels(r: f32, s: f32, part: Part) -> (Vec<u8>, u32, f32) {
     let band = crate::slab::band(r, r, s);
     let k = r.max(band).ceil().max(1.0) + 1.0;
     let side = 2 * k as u32 + 1;
     let half = side as f32 / 2.0;
+    let ends = crate::slab::rim(band);
     let mut out = vec![0u8; (side * side * 4) as usize];
     for (i, px) in out.chunks_exact_mut(4).enumerate() {
-        let d = outside((i as u32 % side) as f32 + 0.5 - half, (i as u32 / side) as f32 + 0.5 - half, half, r).0;
+        let (x, y) = ((i as u32 % side) as f32 + 0.5 - half, (i as u32 / side) as f32 + 0.5 - half);
+        // (The outermost part ends at straight lines, as the nine-grid that draws it does.)
+        let in_rim = half - x.abs().max(y.abs()) < ends;
+        if (part == Part::Rim && !in_rim) || (part == Part::Inside && in_rim) {
+            continue;
+        }
+        let d = outside(x, y, half, r).0;
         let rim = (1.0 - (-d).max(0.0) / band).max(0.0);
         px.fill(((0.5 - d).clamp(0.0, 1.0) * FADING * rim * rim * 255.0).round() as u8);
     }
     (out, side, k)
 }
 
-pub fn fading(gfx: &Gfx, r: f32, s: f32) -> Result<CompositionNineGridBrush> {
-    stretched(gfx, fading_pixels(r, s))
+pub fn fading(gfx: &Gfx, r: f32, s: f32, part: Part) -> Result<CompositionNineGridBrush> {
+    stretched(gfx, fading_pixels(r, s, part))
 }
 
 fn stretched(gfx: &Gfx, (px, side, inset): (Vec<u8>, u32, f32)) -> Result<CompositionNineGridBrush> {
