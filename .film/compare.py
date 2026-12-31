@@ -80,9 +80,9 @@ def dusk():
         for i in range(60): x, r = random.randrange(-50, 1970), random.randrange(25, 75); d.ellipse((x - r, band + 20 - r * .7, x + r, band + 20 + r * .7), fill=c)
         d.rectangle((0, band + 20, 1920, 1080), fill=c)
     return im
-walls = {"silk": silk(), "dusk": dusk(), "page": page(False), "dark": page(True)}
+walls = {"silk": silk(), "dusk": dusk(), "page": page(False)}
 BASE = dict(liquid_bend=24.0, liquid_blur=3.5, liquid_vivid=1.2, liquid_dark=10.0, liquid_rim=60.0, magnification=1.25)
-sets = {"two": BASE, "clear": dict(BASE, liquid_blur=1.8)} if tag == "new" else {"two": BASE}
+sets = {"two": BASE}
 for wn, im in walls.items():
     im.save(r"D:\w.bmp"); u.SystemParametersInfoW(20, 0, r"D:\w.bmp", 3); time.sleep(1); put(f"{wn}-bare", im.crop((560, 380, 1460, 1080)), 90)
     for sn, st in sets.items():
@@ -93,10 +93,7 @@ for wn, im in walls.items():
             w = named(p, "Quick Settings", "Control Center", "Ethernet", "Network", "Volume"); click((w[0] + w[2]) // 2, (w[1] + w[3]) // 2); time.sleep(2); move(300, 300); time.sleep(.5)
             put(f"{wn}-{sn}-cc", ImageGrab.grab((560, 380, 1460, 1080)), 92)
             if wn in ("dusk", "silk") and sn == "two":
-                e = named(p, "Edit Controls")
-                for c, _ in auto.WalkControl(auto.GetRootControl(), maxDepth=9):
-                    if c.ProcessId == p.pid and "edit controls" in c.Name.lower(): r = c.BoundingRectangle; e = (r.left, r.top, r.right, r.bottom)
-                if e: click((e[0] + e[2]) // 2, (e[1] + e[3]) // 2); time.sleep(2.5); move(300, 300); time.sleep(.5); put(f"{wn}-{sn}-edit", ImageGrab.grab((560, 180, 1460, 1080)), 92)
+                click(1090, 978); time.sleep(2.5); move(300, 300); time.sleep(.5); put(f"{wn}-{sn}-edit", ImageGrab.grab((560, 180, 1460, 1080)), 92)
         except Exception: traceback.print_exc()
         p.kill(); time.sleep(2)
 log = os.path.join(os.environ["TEMP"], "HarborDock", "harbor-dock.log"); print(open(log, encoding="utf8", errors="replace").read()[-1200:])
