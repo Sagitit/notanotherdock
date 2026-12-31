@@ -107,6 +107,14 @@ def warm():
     d.polygon([(1835, 540), (1800, 1080), (1870, 1080)], fill=(26, 26, 66)); d.rectangle((1828, 560, 1842, 700), fill=(26, 26, 66))
     for i in range(12): d.ellipse((1200 + i * 50, 720 + (i % 3) * 14, 1280 + i * 50, 800), fill=(240, 160, 150))
     d.rectangle((0, 770, 1920, 1080), fill=(240, 160, 150)); return im
+def sweep():
+    # Sweeping folds of blue, teal and sand, soft and sharp in turn.
+    yy, xx = np.mgrid[:1080, :1920].astype(float); r = np.hypot(xx - 2050, (yy - 1350) * 1.05); b = np.arctan2(1350 - yy, 2050 - xx)
+    stops = [(300, (70, 160, 225)), (620, (90, 175, 230)), (700, (20, 60, 205)), (800, (0, 70, 215)), (860, (0, 165, 200)), (960, (120, 170, 160)), (1060, (45, 135, 205)), (1150, (150, 185, 170)), (1230, (20, 120, 200)), (1330, (200, 215, 225)), (1345, (150, 175, 215)), (1900, (200, 190, 200))]
+    k = r + 60 * np.sin(b * 5 + r / 300)
+    a = np.stack([np.interp(k, [s for s, _ in stops], [c[i] for _, c in stops]) for i in range(3)], -1)
+    a += (14 * np.sin(k / 9 + b * 3) * np.clip((k - 850) / 200, 0, 1) * np.clip((1320 - k) / 100, 0, 1))[..., None]
+    return Image.fromarray(np.clip(a, 0, 255).astype("uint8")).filter(ImageFilter.GaussianBlur(1.5))
 walls = {"warm": warm(), "silk": silk(), "dusk": dusk(), "page": page(False)}
 BASE = dict(liquid_bend=24.0, liquid_blur=3.5, liquid_vivid=1.2, liquid_dark=10.0, liquid_rim=60.0, magnification=1.25)
 
@@ -119,9 +127,10 @@ def names(p):
 big = lambda box, k=3: (lambda i: i.resize((i.width * k, i.height * k), Image.NEAREST))(ImageGrab.grab(box))
 H1 = int(34 * S)
 OWN = dict(liquid_bend=24.0, liquid_blur=1.0, liquid_vivid=1.55, liquid_dark=0.0, liquid_rim=0.0)
-CLEAR = dict(liquid_bend=24.0, liquid_blur=1.4, liquid_vivid=1.2, liquid_dark=10.0, liquid_rim=60.0)
+CLEAR = dict(liquid_bend=24.0, liquid_blur=1.3, liquid_vivid=1.3, liquid_dark=4.0, liquid_rim=65.0)
+walls["sweep"] = sweep()
 walls["night"] = page(True)
-for wn, theme, sn, st in (("silk", "dark", "clear", CLEAR), ("night", "dark", "clear", CLEAR), ("page", "light", "clear", CLEAR), ("warm", "light", "clear", CLEAR), ("dusk", "dark", "own", OWN)):
+for wn, theme, sn, st in (("sweep", "dark", "clear", CLEAR), ("sweep", "light", "clear2", CLEAR), ("night", "dark", "clear", CLEAR), ("page", "light", "clear", CLEAR), ("warm", "light", "clear", CLEAR), ("sweep", "dark", "own", OWN)):
     walls[wn].save(r"D:\w.bmp"); u.SystemParametersInfoW(20, 0, r"D:\w.bmp", 3); time.sleep(1)
     import winreg
     k = winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
