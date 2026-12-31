@@ -1472,6 +1472,25 @@ impl Menu {
         )
     }
 
+    /// The weather's row follows its details as they move, and what's under it with it. Only
+    /// that: laying out again would cut the window anew each picture, and Windows then draws
+    /// what's in it out of place for a moment.
+    fn stretch_weather(&mut self) {
+        let pad = self.steps().pad;
+        let found = self.rows.iter().enumerate().filter(|(_, r)| r.spot.is_none()).find_map(|(i, r)| match self.entries.get(r.at.0)? {
+            Entry::Card { card: card @ crate::cards::Card::Weather(_), .. } => Some((i, card.height())),
+            Entry::Panel(p) if p.weather().is_some() => Some((i, p.plan().0 - 2.0 * pad)),
+            _ => None,
+        });
+        let Some((i, h)) = found else { return };
+        let more = h - self.rows[i].h;
+        self.rows[i].h = h;
+        for r in self.rows.iter_mut().skip(i + 1).filter(|r| r.spot.is_none()) {
+            r.top += more;
+        }
+        self.content_h += more;
+    }
+
     /// The panel's height follows the groups unfolding and folding.
     fn fit_height(&mut self) {
         let (_, content) = self.placed(false);
@@ -2356,9 +2375,7 @@ impl Menu {
             // (Once more after it ends, to sit exactly.)
             self.morphing = crate::cards::details_moving();
             busy = true;
-            let at = self.hover.and_then(|h| self.rows.get(h)).map(|r| r.at);
-            self.layout();
-            self.hover = at.and_then(|at| self.rows.iter().position(|r| r.at == at));
+            self.stretch_weather();
         }
         // (With nothing but bubbles moving, it's drawn no more often than they are on the dock.)
         let fizzing = self.fizzes();
