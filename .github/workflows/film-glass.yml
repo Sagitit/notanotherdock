@@ -16,7 +16,6 @@ jobs:
       matrix:
         include:
           - { which: liquid_dark, ver: new }
-          - { which: liquid_dark, ver: old }
           - { which: flyouts_light, ver: new }
           - { which: flyouts_light, ver: old }
           - { which: board_dark, ver: new }

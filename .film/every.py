@@ -56,11 +56,12 @@ def nodes(p):
             if r.right > r.left: out.append((c.Name, ((r.left + r.right) // 2, (r.top + r.bottom) // 2)))
     return out
 def find(p, *names, top=None):
-    ns = [n for n in nodes(p) if top is None or (n[1][1] < 32) == top]
+    ns = [n for n in nodes(p) if top is None or (n[1][1] > 1020 if win else n[1][1] < 32) == top]
     for x in names:
         for n, at in ns:
             if x.lower() in n.lower(): return at
     raise Exception(f"no {names} in {[n for n, _ in ns]}".encode("unicode_escape").decode())
+OUT = None
 def later(f, wait=.1): threading.Thread(target=lambda: (time.sleep(wait), f()), daemon=True).start()
 def press(at, right=False): u.SetCursorPos(*map(int, at)); u.mouse_event(1, 1, 0, 0, 0); u.mouse_event(1, -1, 0, 0, 0); time.sleep(.03); u.mouse_event(8 if right else 2, 0, 0, 0, 0); time.sleep(.03); u.mouse_event(16 if right else 4, 0, 0, 0, 0)
 BAR, DOCK = (1000, 0, 1920, 760), (420, 480, 1500, 1080)
@@ -74,8 +75,10 @@ def do(name, f):
     try: f(); print("DONE", name, flush=True)
     except Exception as e: print("MISS", name, repr(e)[:900], flush=True)
 import threading
-light = look.endswith("light"); kind = look.split("_")[0]
-cfg = {**base, "top_bar": True, "window_previews": True, "magnification": 1.25, "liquid_bend": 24.0, "liquid_blur": 1.3, "liquid_vivid": 1.3, "liquid_dark": 4.0, "liquid_rim": 65.0, "glass_theme": "light" if light else "dark", "theme": "light" if light else "dark",
+light = look.endswith("light"); kind = look.split("_")[0]; win = kind != "liquid"
+OUT = None if win else False
+if win: BAR = (560, 180, 1560, 1080)
+cfg = {**base, "top_bar": not win, "window_previews": True, "magnification": 1.25, "liquid_bend": 24.0, "liquid_blur": 1.3, "liquid_vivid": 1.3, "liquid_dark": 4.0, "liquid_rim": 65.0, "glass_theme": "light" if light else "dark", "theme": "light" if light else "dark",
     "background_color": "liquid" if kind == "liquid" else "system", "widget_style": "board" if kind == "liquid" else kind, "search_shortcut": "ctrl_space", "dock_search": True, "show_running_apps": True, "stocks": True}
 open(cfgd + r"\quick-tiles.txt", "w").write("\n".join("wifi bluetooth power-mode mute dark-mode project cast night-light".split()) + "\n")
 wall(True); json.dump(cfg, open(cfgd + r"\config.json", "w"))
@@ -83,15 +86,15 @@ np_ = subprocess.Popen(["notepad.exe"]); time.sleep(3)
 auto.SetGlobalSearchTimeout(2)
 p = subprocess.Popen([exe]); time.sleep(15); print("NODES", str(nodes(p)).encode("unicode_escape").decode()[:3000])
 park = lambda: (move(500, 300), time.sleep(.4))
-def cc_open(): press(find(p, "Control Center", "Quick Settings", top=True))
+def cc_open(): press(find(p, "Control Center", "Quick Settings", "Network, sound", top=True))
 def esc(n=1):
     for _ in range(n): key(27); time.sleep(.7)
 try:
-    at = find(p, "Control Center", "Quick Settings", top=True)
+    at = find(p, "Control Center", "Quick Settings", "Network, sound", top=True)
     do("cc", lambda: (roll("cc-opening", BAR, lambda: press(at)), park(), still("cc", BAR)))
     for i, (n, names) in enumerate((("wifi", ("Wi-Fi", "Wi\u2011Fi", "Ethernet")), ("bluetooth", ("Bluetooth",)), ("mute", ("Mute", "Sound")), ("power", ("Power Mode", "Power mode")), ("project", ("Project",)))):
         def page():
-            to = find(p, *names, top=False)
+            to = find(p, *names, top=OUT)
             if i < 2: roll("sub-" + n + "-opening", BAR, lambda: press(to, True))
             else: press(to, True); time.sleep(1)
             park(); still("sub-" + n, BAR); print("SUB", str(nodes(p)).encode("unicode_escape").decode()[-900:])
@@ -99,14 +102,14 @@ try:
             else: key(27); time.sleep(1)
         do("sub-" + n, page)
     do("cc-after-subs", lambda: (park(), still("cc-after-subs", BAR)))
-    do("dark", lambda: (lambda d: (roll("dark-click", BAR, lambda: press(d), .8), time.sleep(1.5), park(), still("dark-after", BAR), press(d), time.sleep(2), park(), still("dark-back", BAR)))(find(p, "Dark mode", "Dark Mode", top=False)))
-    do("edit", lambda: (lambda e: (roll("edit-opening", BAR, lambda: press(e)), park(), still("edit", BAR)))(find(p, "Edit", top=False)))
-    do("done", lambda: (lambda e: (roll("done-closing", BAR, lambda: press(e)), park(), still("done", BAR)))(find(p, "Done", "Edit", top=False)))
+    do("dark", lambda: (lambda d: (roll("dark-click", BAR, lambda: press(d), .8), time.sleep(1.5), park(), still("dark-after", BAR), press(d), time.sleep(2), park(), still("dark-back", BAR)))(find(p, "Dark mode", "Dark Mode", top=OUT)))
+    do("edit", lambda: (lambda e: (roll("edit-opening", BAR, lambda: press(e)), park(), still("edit", BAR)))(find(p, "Edit", top=OUT)))
+    do("done", lambda: (lambda e: (roll("done-closing", BAR, lambda: press(e)), park(), still("done", BAR)))(find(p, "Done", "Edit", top=OUT)))
     do("cc-close", lambda: (roll("cc-closing", BAR, lambda: press(at)), park()))
     tops = {}
-    for n, names in (("clock", ("AM", "PM", "2026")), ("network", ("Ethernet", "Network")), ("weather", ("Weather", "Amman")), ("resources", ("Resources", "CPU", "Processor")), ("stocks", ("Stocks", "AAPL")), ("more", ("hidden", "Show more", "Overflow", "icons"))):
+    for n, names in (("clock", ("Clock",)), ("network", ("Ethernet", "Network")), ("weather", ("Weather", "Amman")), ("resources", ("Resources", "CPU", "Processor")), ("stocks", ("Stocks", "AAPL")), ("more", ("hidden", "Show more", "Overflow", "icons"))):
         def menu():
-            t = tops[n] = find(p, *names, top=True); box = BAR if t[0] > 1000 else (0, 0, 1000, 760)
+            t = tops[n] = find(p, *names, top=True); box = BAR if t[0] > 1000 else (0, 180, 1000, 1080) if win else (0, 0, 1000, 760)
             roll(n + "-opening", box, lambda: press(t)); park(); still(n, box); press(t); time.sleep(1)
         do(n, menu)
     def across():
@@ -115,10 +118,10 @@ try:
     do("menu to menu", across)
     # From the dock.
     def bin_():
-        b = find(p, "Recycle Bin", top=False); roll("bin-menu", DOCK, lambda: press(b, True)); still("bin-menu-still", DOCK); esc()
+        b = find(p, "Recycle Bin", top=OUT); roll("bin-menu", DOCK, lambda: press(b, True)); still("bin-menu-still", DOCK); esc()
     do("bin", bin_)
     def preview():
-        n = find(p, "Notepad", top=False); move(960, 700); time.sleep(.5); roll("preview-opening", DOCK, lambda: move(*n), 1.8); still("preview", DOCK); print("PREV", n)
+        n = find(p, "Notepad", top=OUT); move(960, 700); time.sleep(.5); roll("preview-opening", DOCK, lambda: move(*n), 1.8); still("preview", DOCK); print("PREV", n)
         press(n, True); time.sleep(1.2); still("app-menu", DOCK); esc(); park(); time.sleep(1); still("dock-rest", DOCK)
         move(*n); time.sleep(1.8); still("preview-again", DOCK); park(); time.sleep(1)
     do("preview", preview)
