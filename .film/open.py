@@ -105,12 +105,14 @@ def run(name, edit, **cfg):
         m = mover(700, 200, 700, 880); toggle(cc); cost("open, moving behind"); toggle(cc); m.kill(); time.sleep(1)
         toggle(cc); f = spot("Edit Controls"); edit = f or edit; put("open" + name.replace(" ", ""), ImageGrab.grab())
         cost("open still"); cost("open, pointer over it", 5, lambda: (glide(), time.sleep(.008)))
-        def flip(): click(*edit); time.sleep(.75)
+        ways = [edit, (edit[0], edit[1] + 216)] if cfg else [edit, edit]
+        def flip(): ways.reverse(); click(*ways[1]); time.sleep(.75)
         cost("edit on, off, on, off", 6, flip); move(300, 700); time.sleep(1); cost("open still again", 3)
+        if cfg: cost("dark mode clicks", 5, lambda: (click(1800, 222), time.sleep(.9)))
     except Exception: traceback.print_exc()
     print("alive", p.poll() is None, flush=True); p.kill(); time.sleep(2)
 run("bar off", (1130, 978))
-run("bar on", (1760, 480), top_bar=True)
+run("bar on", (1730, 434), top_bar=True)
 # How it looks as it opens, over the stripes.
 json.dump({**base, 'show_in_recordings': True, 'top_bar': True, 'liquid_bend': 24.0, 'liquid_blur': .3, 'liquid_vivid': 1.3, 'liquid_rim': 65.0}, open(cfgd + r"\config.json", "w"))
 move(960, 300); p = subprocess.Popen([exe]); time.sleep(12)
@@ -120,8 +122,11 @@ try:
         threading.Thread(target=lambda: (time.sleep(.15), click(*at)), daemon=True).start()
         fr = film((1320, 0, 1920, 620), 1.6); sheet(what + "opening", fr[len(fr) // 5:], (0, 0, 600, 620), .5, 10)
         if what == "cc":
-            e = named(p, "Edit Controls")
-            if e: threading.Thread(target=lambda: (time.sleep(.1), click((e[0] + e[2]) // 2, (e[1] + e[3]) // 2)), daemon=True).start(); fr = film((1320, 0, 1920, 900), 1.5); sheet("ccedit", fr[len(fr) // 4:], (0, 0, 600, 900), .5, 8); 
+            def soon(at): threading.Thread(target=lambda: (time.sleep(.1), click(*at)), daemon=True).start()
+            soon((1800, 222)); fr = film((1590, 0, 1920, 460), 1.0); sheet("ccdark", fr[len(fr) // 10:], (0, 0, 330, 460), 1, 8); time.sleep(1)
+            put("ccafter", ImageGrab.grab((1120, 0, 1920, 900))); soon((1800, 222)); time.sleep(2)
+            soon((1730, 434)); fr = film((1590, 0, 1920, 700), 1.0); sheet("ccedit", fr[len(fr) // 10:], (0, 0, 330, 700), .7, 8); time.sleep(.6); put("ccediting", ImageGrab.grab((1120, 0, 1920, 900)))
+            soon((1730, 650)); fr = film((1590, 0, 1920, 700), 1.0); sheet("ccdone", fr[len(fr) // 10:], (0, 0, 330, 700), .7, 8); time.sleep(.6)
         put(what + "still", ImageGrab.grab((1120, 0, 1920, 900))); click(*at); time.sleep(1.5)
 except Exception: traceback.print_exc()
 p.kill()
