@@ -760,14 +760,6 @@ impl Probe {
             Ok(now) => {
                 self.asked = None;
                 let differs = self.seen != now;
-                {
-                    let w = self.small().0;
-                    let mut b = [usize::MAX, usize::MAX, 0, 0];
-                    let mut n = 0;
-                    for (i, (a, c)) in self.seen.chunks_exact(4).zip(now.chunks_exact(4)).enumerate() { if a != c { n += 1; b = [b[0].min(i % w), b[1].min(i / w), b[2].max(i % w), b[3].max(i / w)]; } }
-                    let a = self.area;
-                    crate::tally::add(if differs { format!("differs at {}+{} {}..{},{}..{}", a.left, a.top, b[0] * 8, b[2] * 8 + 8, b[1] * 8, b[3] * 8 + 8) } else { format!("same {}x{}", a.right - a.left, a.bottom - a.top) }, n as f64 / 1000.0);
-                }
                 self.seen = now;
                 Some(differs)
             }
@@ -979,7 +971,6 @@ pub fn on_message(hwnd: HWND) {
         if f.last.is_none() || f.retired.is_some() {
             f.probes.clear();
         }
-        crate::tally::add("frame".into(), 0.0);
         f.touched(&frame);
         f.last = Some(frame);
         // The kept frame now comes from the current pool: the one from before the pause can go.
@@ -1531,14 +1522,10 @@ fn displays_under(wr: RECT) -> Vec<RECT> {
     found
 }
 
-struct Timed(std::time::Instant, String);
-impl Drop for Timed { fn drop(&mut self) { crate::tally::add(std::mem::take(&mut self.1), self.0.elapsed().as_secs_f64() * 1000.0); } }
-
 /// Draws the part of the display at `at` (display pixels), `size` big, blurred and made more
 /// vivid, onto `surface`: over `part` of it (the rest stays as it was), or all of it.
 #[allow(clippy::too_many_arguments)]
 fn paint(f: &Feed, of: (Part, Option<Option<bool>>), instead: Option<&Wall>, surface: &CompositionDrawingSurface, part: Option<&RECT>, at: POINT, size: (i32, i32), flip: Option<i32>) -> Result<()> {
-    let _t = Timed(std::time::Instant::now(), format!("paint {:?} {}x{}", of.0, size.0, size.1));
     // A mirrored window shows its glass mirrored: the picture is drawn mirrored to come out right
     // (`flip`: the width of the whole surface then).
     let other_side = flip.zip(part).map(|(w, p)| RECT { left: w - p.right, top: p.top, right: w - p.left, bottom: p.bottom });

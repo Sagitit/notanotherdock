@@ -18,7 +18,6 @@ mod pin_cleanup;
 mod audio;
 mod barmark;
 mod barmatch;
-mod tally;
 mod cards;
 mod config;
 mod diagnostics;

@@ -243,18 +243,15 @@ impl Formats for IDWriteFactory {
 
 /// Starts drawing onto a surface (every surface is drawn through here, so a lost graphics
 /// device is noticed and the dock can restart itself: see `health`).
-#[track_caller]
 pub fn begin_draw(interop: &ICompositionDrawingSurfaceInterop, off: &mut POINT, mirrored: bool) -> Result<(ID2D1DeviceContext, Drawing)> {
     begin_draw_part(interop, None, off, mirrored)
 }
 
 /// [`begin_draw`] on `part` of the surface only (`None`: all of it); the rest stays as it was.
-#[track_caller]
 pub fn begin_draw_part(interop: &ICompositionDrawingSurfaceInterop, part: Option<&RECT>, off: &mut POINT, mirrored: bool) -> Result<(ID2D1DeviceContext, Drawing)> {
     MIRRORED.set(mirrored);
-    let (at, begun) = (std::panic::Location::caller(), std::time::Instant::now());
     match unsafe { interop.BeginDraw(part.map(|p| p as *const RECT), off) } {
-        Ok(ctx) => Ok((ctx, Drawing(Some(interop.clone()), at, begun))),
+        Ok(ctx) => Ok((ctx, Drawing(Some(interop.clone())))),
         Err(e) => {
             crate::health::draw_failed(&e);
             Err(e)
@@ -264,12 +261,12 @@ pub fn begin_draw_part(interop: &ICompositionDrawingSurfaceInterop, part: Option
 
 /// A draw in progress on a surface. `end` finishes it; if drawing stops early on an error,
 /// dropping it finishes it anyway: a draw left open blocks every later draw on the device.
-pub struct Drawing(Option<ICompositionDrawingSurfaceInterop>, &'static std::panic::Location<'static>, std::time::Instant);
+pub struct Drawing(Option<ICompositionDrawingSurfaceInterop>);
 
 impl Drawing {
     pub fn end(mut self) -> Result<()> {
         match self.0.take() {
-            Some(i) => { let r = unsafe { i.EndDraw() }; crate::tally::add(format!("draw {}:{}", self.1.file().rsplit(['/', '\\']).next().unwrap_or(""), self.1.line()), self.2.elapsed().as_secs_f64() * 1000.0); r }
+            Some(i) => unsafe { i.EndDraw() },
             None => Ok(()),
         }
     }
