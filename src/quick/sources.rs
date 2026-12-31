@@ -3,6 +3,7 @@
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use windows::Security::Authorization::AppCapabilityAccess::{AppCapability, AppCapabilityAccessStatus};
 use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice};
 use windows::Devices::Enumeration::DeviceInformation;
 use windows::Devices::WiFi::{WiFiAccessStatus, WiFiAdapter, WiFiAvailableNetwork, WiFiConnectionStatus, WiFiReconnectionKind};
@@ -52,6 +53,8 @@ pub struct Lists {
     pub nets: Option<Vec<Net>>,
     /// Windows won't say which networks are near (location is off).
     pub nets_denied: bool,
+    /// Windows would ask about location first: only a click on "Allow location" brings that up.
+    pub nets_ask: bool,
     /// The network being joined, and the one whose password wasn't accepted or is needed.
     pub joining: Option<String>,
     pub refused: Option<String>,
@@ -92,6 +95,13 @@ fn change(f: impl FnOnce(&mut Lists)) {
     }
 }
 
+/// As `change`, for what's told along with the next change.
+fn change_quietly(f: impl FnOnce(&mut Lists)) {
+    if let Ok(mut l) = LISTS.lock() {
+        f(l.get_or_insert_with(Lists::default));
+    }
+}
+
 /// Runs `work` on a thread of its own, ready for Windows' calls.
 fn apart(work: impl FnOnce() + Send + 'static) {
     std::thread::spawn(move || {
@@ -103,7 +113,25 @@ fn apart(work: impl FnOnce() + Send + 'static) {
     });
 }
 
+/// Whether asking for the networks would put Windows' location question on the screen.
+fn would_ask() -> bool {
+    AppCapability::Create(&HSTRING::from("location")).and_then(|c| c.CheckAccess()).is_ok_and(|s| s == AppCapabilityAccessStatus::UserPromptRequired)
+}
+
+/// Brings up Windows' location question (the panel closes under it, as it was asked for).
+pub fn ask_for_location() {
+    apart(|| {
+        let _ = WiFiAdapter::RequestAccessAsync().and_then(|a| a.get());
+    });
+}
+
 fn adapter() -> Result<Option<WiFiAdapter>> {
+    // (Opening the submenu never brings up a question by itself.)
+    let ask = would_ask();
+    change_quietly(|l| l.nets_ask = ask);
+    if ask {
+        return Err(Error::from_hresult(windows::Win32::Foundation::E_ACCESSDENIED));
+    }
     if WiFiAdapter::RequestAccessAsync()?.get()? != WiFiAccessStatus::Allowed {
         return Err(Error::from_hresult(windows::Win32::Foundation::E_ACCESSDENIED));
     }

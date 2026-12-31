@@ -61,6 +61,7 @@ pub(super) enum Do {
     Media(usize),
     NextPlayer,
     Page(&'static str),
+    AllowLocation,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -256,7 +257,11 @@ impl Quick {
                     rows.push(Row::note(crate::lang::t("No Wi-Fi on this PC.")));
                 } else if lists.nets_denied {
                     rows.push(Row::note(crate::lang::t("Windows needs location on to list networks.")));
-                    rows.push(Row::away(Symbol::Gear, crate::lang::t("Allow location"), "ms-settings:privacy-location"));
+                    rows.push(if lists.nets_ask {
+                        Row::item(Symbol::Gear, crate::lang::t("Allow location"), Do::AllowLocation)
+                    } else {
+                        Row::away(Symbol::Gear, crate::lang::t("Allow location"), "ms-settings:privacy-location")
+                    });
                 } else if let Some(nets) = &lists.nets {
                     for (heading, known) in [(crate::lang::t("Known networks"), true), (crate::lang::t("Other networks"), false)] {
                         let these: Vec<_> = nets.iter().filter(|n| (n.known || n.connected) == known).take(12).collect();
@@ -740,6 +745,7 @@ impl Quick {
             At::Row(i) => {
                 let does = sub.rows.get(i)?.does.clone();
                 match does {
+                    Do::AllowLocation => sources::ask_for_location(),
                     Do::Join { name, password: true } => return Some(Chosen::Password(name)),
                     Do::Join { name, password: false } => sources::join(name, None),
                     Do::Device(address, on) => sources::connect(address, on),
