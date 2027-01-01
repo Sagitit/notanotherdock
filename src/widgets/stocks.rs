@@ -53,8 +53,9 @@ const FRESH: i64 = 15 * 60;
 /// When the market next opens, as far as can be told from `start`, the trading day Yahoo gave.
 /// (Holidays aren't known: a price is then greyed a day early, and only if fetching also fails.)
 fn next_open(symbol: &str, start: i64, offset: i64, now: i64) -> i64 {
-    // The days it's shut, 0 being Sunday: Friday and Saturday on several Arab exchanges.
-    let shut: [i64; 2] = if [".SR", ".QA", ".KW", ".CA", ".TA"].iter().any(|x| symbol.ends_with(x)) { [5, 6] } else { [6, 0] };
+    // The days it's shut, 0 being Sunday: Friday and Saturday in Riyadh, Doha, Kuwait and Cairo.
+    // (Tel Aviv trades Monday to Friday since 5 January 2026, and Dubai and Abu Dhabi do too.)
+    let shut: [i64; 2] = if [".SR", ".QA", ".KW", ".CA"].iter().any(|x| symbol.ends_with(x)) { [5, 6] } else { [6, 0] };
     let mut at = start;
     // (1 January 1970 was a Thursday.)
     while at <= now || shut.contains(&(((at + offset).div_euclid(86_400) + 4).rem_euclid(7))) {
@@ -148,7 +149,21 @@ struct State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static WANTED: AtomicUsize = AtomicUsize::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
-static NUDGE: AtomicBool = AtomicBool::new(false);
+/// What the reader sleeps on, rung when there's something to fetch, or the turns start or stop.
+static BELL: super::Bell = super::Bell::new();
+
+/// Has the reader look whether a fetch or a turn is due.
+pub(super) fn wake() {
+    BELL.ring();
+}
+
+/// Sets one of these, waking the reader if that's a change.
+fn set(what: &AtomicBool, to: bool) {
+    if what.swap(to, Ordering::Relaxed) != to {
+        BELL.ring();
+    }
+}
+
 /// Shows one quote at a time: which one, and whether it should move on every 5 s.
 static TURN: AtomicUsize = AtomicUsize::new(0);
 static ROTATE: AtomicBool = AtomicBool::new(false);
@@ -164,51 +179,86 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     Some(f(g.get_or_insert_with(State::default)))
 }
 
+impl State {
+    /// How long until the next fetch (none: at once).
+    fn due_in(&self, now: Instant) -> Duration {
+        match self.fetched {
+            Some(t) if self.want == self.asked => {
+                let open = self.quotes.iter().any(|q| q.market_open);
+                let every = if self.misses > 0 { super::retry_after(self.misses) } else if open { Duration::from_secs(60) } else { Duration::from_secs(15 * 60) };
+                every.saturating_sub(now.saturating_duration_since(t))
+            }
+            _ => Duration::ZERO,
+        }
+    }
+}
+
+/// How long a quote stays before the next one's turn.
+const TURN_TIME: Duration = Duration::from_secs(5);
+
+/// When the quotes last moved on, or were held: the next turn is [`TURN_TIME`] later.
+struct Turns {
+    since: Instant,
+    hovered: bool,
+}
+
+impl Turns {
+    /// How long until the next turn (none: it's time), after what happened since the last look.
+    fn due_in(&mut self, now: Instant, scrolled: bool, hovered: bool, resized: Option<Instant>) -> Duration {
+        if scrolled {
+            self.since = now + TURN_TIME;
+        }
+        // Not while the mouse is on it, and a whole turn once it's gone.
+        if hovered || self.hovered {
+            self.since = now;
+        }
+        self.hovered = hovered;
+        // Not while a widget is being resized (the quote would change under the mouse), and a
+        // little later still.
+        if let Some(at) = resized {
+            self.since = self.since.max(at + Duration::from_secs(2));
+        }
+        (self.since + TURN_TIME).saturating_duration_since(now)
+    }
+}
+
+/// Fetches when it's due and moves the quotes on when it's their turn. In between, and while nobody
+/// can see them, it sleeps.
 fn start() {
-    if STARTED.swap(true, Ordering::Relaxed) {
+    if STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
-    std::thread::spawn(|| {
-        let mut last_turn = Instant::now();
+    let started = std::thread::Builder::new().name("stocks".into()).spawn(|| {
+        let mut turns = Turns { since: Instant::now(), hovered: false };
         loop {
-            if WANTED.load(Ordering::Relaxed) == 0 {
-                STARTED.store(false, Ordering::Relaxed);
+            if WANTED.load(Ordering::SeqCst) == 0 && super::reader_leaves(&WANTED, &STARTED) {
                 return;
             }
-            let job = with_state(|st| {
-                let changed = st.want != st.asked;
-                let open = st.quotes.iter().any(|q| q.market_open);
-                let every = if st.misses > 0 { super::retry_after(st.misses) } else if open { Duration::from_secs(60) } else { Duration::from_secs(15 * 60) };
-                let due = st.fetched.is_none_or(|t| t.elapsed() >= every);
-                (changed || due).then(|| st.want.clone())
-            })
-            .flatten();
-            if let Some(want) = job.filter(|w| !w.is_empty()) {
-                if super::dock_shown() {
-                    fetch(&want);
+            let seen = super::seen(WidgetId::Stocks);
+            let (want, left) = with_state(|st| (st.want.clone(), Some(st.due_in(Instant::now())))).unwrap_or_default();
+            let mut left = left.filter(|_| seen && !want.is_empty());
+            if left.is_some_and(|l| l.is_zero()) {
+                fetch(&want);
+                crate::media::poke();
+                left = with_state(|st| st.due_in(Instant::now()));
+            }
+            let hovered = HOVERED.load(Ordering::Relaxed);
+            let turn = turns.due_in(Instant::now(), SCROLLED.swap(false, Ordering::Relaxed), hovered, super::resized_at());
+            if !hovered && ROTATE.load(Ordering::Relaxed) && BY_ITSELF.load(Ordering::Relaxed) && !crate::motion::reduced() && super::dock_shown() {
+                if turn.is_zero() {
+                    turns.since = Instant::now();
+                    TURN.fetch_add(1, Ordering::Relaxed);
                     crate::media::poke();
                 }
+                let turn = if turn.is_zero() { TURN_TIME } else { turn };
+                left = Some(left.map_or(turn, |l| l.min(turn)));
             }
-            if SCROLLED.swap(false, Ordering::Relaxed) {
-                last_turn = Instant::now() + Duration::from_secs(5);
-            }
-            // Not while a widget is being resized (the quote would change under the mouse).
-            if super::resized_within(Duration::from_secs(2)) || HOVERED.load(Ordering::Relaxed) {
-                last_turn = Instant::now();
-            }
-            if ROTATE.load(Ordering::Relaxed) && BY_ITSELF.load(Ordering::Relaxed) && !crate::motion::reduced() && last_turn.elapsed() >= Duration::from_secs(5) && super::dock_shown() {
-                last_turn = Instant::now();
-                TURN.fetch_add(1, Ordering::Relaxed);
-                crate::media::poke();
-            }
-            for _ in 0..5 {
-                if NUDGE.swap(false, Ordering::Relaxed) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(200));
-            }
+            BELL.wait(super::sleep_for(left));
         }
     });
+    if started.is_err() {
+        STARTED.store(false, Ordering::Relaxed);
+    }
 }
 
 fn fetch(want: &[String]) {
@@ -237,6 +287,17 @@ fn fetch(want: &[String]) {
         old.iter_mut().for_each(|q| q.missed |= missed.contains(&q.symbol));
         st.quotes = want.iter().filter_map(|s| got.iter().chain(old.iter()).find(|q| &q.symbol == s).cloned()).collect();
     });
+}
+
+/// The quotes' charts in a number: another one when a chart is drawn another way.
+fn charts(quotes: &[Quote]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    for q in quotes {
+        q.points.len().hash(&mut h);
+        q.points.iter().for_each(|p| p.to_bits().hash(&mut h));
+    }
+    h.finish()
 }
 
 /// Why a greyed price is old.
@@ -274,7 +335,7 @@ pub struct StocksWidget {
 
 impl Default for StocksWidget {
     fn default() -> Self {
-        WANTED.fetch_add(1, Ordering::Relaxed);
+        WANTED.fetch_add(1, Ordering::SeqCst);
         StocksWidget { quotes: Vec::new(), stale: false, offline: false, want: 0, shown: Vec::new(), turn: 0, flow: Default::default(), drawn_first: 0, hidden: false }
     }
 }
@@ -284,6 +345,7 @@ impl Drop for StocksWidget {
         if WANTED.fetch_sub(1, Ordering::Relaxed) == 1 {
             ROTATE.store(false, Ordering::Relaxed);
             HOVERED.store(false, Ordering::Relaxed);
+            BELL.ring();
         }
     }
 }
@@ -312,7 +374,7 @@ impl Widget for StocksWidget {
     fn update(&mut self, cfg: &WidgetsConfig) -> bool {
         start();
         let want = symbols(&cfg.stocks_symbols);
-        BY_ITSELF.store(cfg.stocks_scroll, Ordering::Relaxed);
+        set(&BY_ITSELF, cfg.stocks_scroll);
         // The one scrolled to last time is first again.
         if !RESTORED.swap(true, Ordering::Relaxed) && let Some(&first) = cfg.widget_first.get(WidgetId::Stocks.key()) {
             TURN.store(first, Ordering::Relaxed);
@@ -321,7 +383,7 @@ impl Widget for StocksWidget {
         let got = with_state(|st| {
             if st.want != want {
                 st.want = want.clone();
-                NUDGE.store(true, Ordering::Relaxed);
+                BELL.ring();
             }
             (st.quotes.iter().filter(|q| want.contains(&q.symbol)).cloned().collect::<Vec<_>>(), st.failed, st.offline)
         });
@@ -336,9 +398,11 @@ impl Widget for StocksWidget {
         true
     }
 
-    fn key(&self, _ctx: &Ctx) -> String {
+    fn key(&self, ctx: &Ctx) -> String {
         let q: Vec<String> = self.quotes.iter().map(|q| format!("{}{}{:.3}{}{}{}", q.symbol, price(q.price), q.change_pct, q.market_open, q.name, q.missed)).collect();
-        format!("{}|{}|{}|{}", q.join(","), self.stale, self.want, self.turn)
+        // (The day's chart, in the looks that draw it.)
+        let charts = ctx.cfg.dock_look().filter(|l| *l != crate::config::WidgetStyle::Tiles).map(|_| charts(&self.quotes));
+        format!("{}|{}|{}|{}|{charts:?}", q.join(","), self.stale, self.want, self.turn)
     }
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
@@ -351,38 +415,17 @@ impl Widget for StocksWidget {
         } else {
             None
         };
-        if ctx.cfg.layout.dock_edge.side() {
+        if ctx.cfg.layout.dock_edge.side() && message.is_some() {
+            self.hidden = false;
+            set(&ROTATE, false);
             self.flow.reset();
             self.shown.clear();
-            // (The next one's price shows too once there's a second row.)
-            self.hidden = message.is_none() && self.quotes.len() > 1 + usize::from(super::paint::rail_extra(ctx) >= 2);
-            ROTATE.store(self.hidden, Ordering::Relaxed);
-            if message.is_some() {
-                let value = if self.want == 0 { crate::lang::t("Set up") } else if self.stale { crate::lang::t("Offline") } else { "…" };
-                return super::paint::rail_tile(ctx, surface, crate::lang::t("Stocks"), Face::Text, value, 0);
-            }
-            let index = self.turn % self.quotes.len();
-            self.shown.push(index);
-            let q = &self.quotes[index];
-            let colour = match (ctx.light, q.change_pct >= 0.) {
-                (true, true) => (0.02, 0.38, 0.18),
-                (true, false) => (0.75, 0.08, 0.10),
-                (false, true) => (0.42, 0.94, 0.60),
-                (false, false) => (1., 0.58, 0.54),
-            };
-            let delta = if q.missed { crate::lang::t("Stale").into() } else { change(q.change_pct) };
-            let market = if q.market_open { crate::lang::t("Open") } else { crate::lang::t("Closed") };
-            let next = &self.quotes[(index + 1) % self.quotes.len()];
-            let next_price = price(next.price);
-            let second = if self.quotes.len() > 1 { (next.symbol.as_str(), next_price.as_str()) }
-                         else { (crate::lang::t("Company"), q.name.as_str()) };
-            return super::paint::rail_details(ctx, surface, &q.symbol, Face::Bold, &price(q.price), index,
-                super::paint::Detail::Change(&delta, if q.missed { (0.75, 0.58, 0.32) } else { colour }),
-                &[(crate::lang::t("Market"), market), second]);
+            let word = if self.want == 0 { crate::lang::t("Set up") } else if self.stale { crate::lang::t("Offline") } else { "\u{2026}" };
+            return crate::cards::win::rail::notice(ctx, surface, crate::lang::t("Stocks"), word);
         }
         if let Some(m) = message {
             self.hidden = false;
-            ROTATE.store(false, Ordering::Relaxed);
+            set(&ROTATE, false);
             // No quotes drawn: none can still be moving (or it would redraw every frame).
             self.flow.reset();
             let w = (2.0 * pad + measure(ctx, m, Face::Text, size)).ceil();
@@ -401,7 +444,7 @@ impl Widget for StocksWidget {
             let shown = chips::draw(ctx, surface, look, &chips, turn)?;
             // (Too narrow for them all, they take turns, from the one on show.)
             self.hidden = !shown.all;
-            ROTATE.store(self.hidden, Ordering::Relaxed);
+            set(&ROTATE, self.hidden);
             self.shown = shown.items;
             return Ok(shown.drawn);
         }
@@ -426,7 +469,7 @@ impl Widget for StocksWidget {
         let all = super::pages::shown(&widths, 0, w - 2.0 * pad, gap).len() == n;
         let rotate = !all;
         self.hidden = rotate;
-        ROTATE.store(rotate, Ordering::Relaxed);
+        set(&ROTATE, rotate);
         let first = self.turn % n;
         self.shown = super::pages::shown(&widths, first, w - 2.0 * pad, gap);
         let fit = self.shown.len();
@@ -472,7 +515,7 @@ impl Widget for StocksWidget {
     }
 
     fn hovered(&mut self, on: bool) {
-        HOVERED.store(on, Ordering::Relaxed);
+        set(&HOVERED, on);
     }
 
     fn scroll(&mut self, steps: i32) -> bool {
@@ -484,6 +527,7 @@ impl Widget for StocksWidget {
         TURN.store(t, Ordering::Relaxed);
         self.turn = t;
         SCROLLED.store(true, Ordering::Relaxed);
+        BELL.ring();
         true
     }
 
@@ -621,5 +665,57 @@ mod tests {
         // Saturday in Riyadh: Sunday trades.
         let thursday = 1_765_436_400 - 3 * 3600;
         assert_eq!(next_open("2222.SR", thursday, 3 * 3600, thursday + 2 * 86_400), thursday + 3 * 86_400);
+    }
+
+    #[test]
+    fn each_exchange_has_its_own_days_off() {
+        // 24 December 2026, a Thursday, 10:00 in Dubai.
+        let (thursday, day) = (1_798_092_000, 86_400);
+        let next = |symbol, offset_hours: i64, days| (next_open(symbol, thursday, offset_hours * 3600, thursday + days * day) - thursday) / day;
+        // Riyadh, Doha, Kuwait and Cairo: shut on Friday and Saturday.
+        for (symbol, offset) in [("2222.SR", 3), ("QNBK.QA", 3), ("NBK.KW", 3), ("COMI.CA", 2)] {
+            assert_eq!([0, 1, 2, 3].map(|d| next(symbol, offset, d)), [3, 3, 3, 4], "{symbol}");
+        }
+        // Tel Aviv (since January 2026), Dubai, New York: shut on Saturday and Sunday.
+        for (symbol, offset) in [("TEVA.TA", 2), ("EMAAR.AE", 4), ("AAPL", -5)] {
+            assert_eq!([0, 1, 2, 3].map(|d| next(symbol, offset, d)), [1, 4, 4, 4], "{symbol}");
+        }
+    }
+
+    #[test]
+    fn a_chart_that_changes_is_drawn_again() {
+        let json = br#"{"chart":{"result":[{"meta":{"symbol":"A","regularMarketPrice":2.0,"chartPreviousClose":1.0},"indicators":{"quote":[{"close":[1.0,1.5,2.0]}]}}]}}"#;
+        let was = vec![parse_quote(json).unwrap()];
+        let mut now = was.clone();
+        assert_eq!(charts(&was), charts(&now));
+        // The same price, got there another way.
+        now[0].points[1] = 1.9;
+        assert_ne!(charts(&was), charts(&now));
+        assert_ne!(charts(&was), charts(&[Quote { points: vec![1.0, 1.5], ..was[0].clone() }]));
+    }
+
+    #[test]
+    fn the_reader_sleeps_until_a_fetch_or_a_turn_is_due() {
+        let (now, secs) = (Instant::now(), Duration::from_secs);
+        let mut st = State { want: vec!["A".into()], ..Default::default() };
+        assert!(st.due_in(now).is_zero(), "never fetched");
+        (st.asked, st.fetched) = (st.want.clone(), Some(now));
+        assert_eq!(st.due_in(now + secs(60)), secs(14 * 60));
+        st.misses = 1;
+        assert_eq!(st.due_in(now), super::super::retry_after(1));
+        st.want.push("B".into());
+        assert!(st.due_in(now).is_zero(), "at once for another symbol");
+
+        let mut t = Turns { since: now, hovered: false };
+        assert_eq!(t.due_in(now + secs(1), false, false, None), secs(4));
+        assert!(t.due_in(now + secs(5), false, false, None).is_zero());
+        // The mouse on it holds them; once it's gone, a whole turn.
+        t.due_in(now + secs(6), false, true, None);
+        assert_eq!(t.due_in(now + secs(30), false, false, None), secs(5));
+        assert_eq!(t.due_in(now + secs(31), false, false, None), secs(4));
+        // Scrolled: a turn longer. Resized: two seconds longer.
+        assert_eq!(t.due_in(now + secs(32), true, false, None), secs(10));
+        let mut t = Turns { since: now, hovered: false };
+        assert_eq!(t.due_in(now + secs(4), false, false, Some(now + secs(4))), secs(7));
     }
 }

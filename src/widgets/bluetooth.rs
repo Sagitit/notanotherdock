@@ -22,7 +22,7 @@ pub struct Found {
 const BATTERY: DEVPROPKEY = DEVPROPKEY { fmtid: GUID::from_u128(0x104ea319_6ee2_4701_bd47_8ddbf425bbe5), pid: 2 };
 
 /// Every level Windows holds, with the id (upper case) of the node holding it.
-fn levels() -> Vec<(String, u32)> {
+pub(crate) fn levels() -> Vec<(String, u32)> {
     let mut out = Vec::new();
     for bus in [w!("BTHENUM"), w!("BTHLE"), w!("BTHLEDEVICE"), w!("BTHHFENUM")] {
         unsafe {
@@ -49,7 +49,7 @@ fn levels() -> Vec<(String, u32)> {
 }
 
 /// The level of the device at `address`: its nodes' ids carry it.
-fn level(levels: &[(String, u32)], address: u64) -> Option<u32> {
+pub(crate) fn level(levels: &[(String, u32)], address: u64) -> Option<u32> {
     let hex = format!("{address:012X}");
     levels.iter().find(|(id, _)| id.contains(&hex)).map(|l| l.1)
 }

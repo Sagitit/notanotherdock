@@ -86,6 +86,7 @@ impl Dock {
         // are still being put in.)
         if !self.visuals.assembling {
             self.visuals.shines.get_mut().retain(|p| p.plate.Parent().is_ok());
+            self.visuals.bent.get_mut().retain(|p| p.plate.Parent().is_ok());
         }
     }
 
@@ -118,8 +119,7 @@ impl Dock {
         // Drawn at their own size, centred across (in glass gliding wider or narrower, or
         // stretched past its limits, the picture stays in the middle and isn't squeezed).
         for b in [&brush, &spare_brush] {
-            // (The song is drawn at its own size on a side dock too.)
-            surface_as_drawn(b, self.cfg.layout.dock_edge.side(), widget.id() != crate::widgets::WidgetId::Music)?;
+            surface_as_drawn(b, self.cfg.layout.dock_edge.side())?;
         }
         // Cut to the glass's rounded shape, so nothing sliding shows outside it.
         let (cut, spare_cut) = (c.CreateMaskBrush()?, c.CreateMaskBrush()?);
@@ -193,6 +193,7 @@ impl Dock {
             hover: None,
             pressed: None,
             rest_l: f32::NAN,
+            room: true,
             gw: f32::NAN,
             form: None,
             form_at: None,
@@ -273,7 +274,6 @@ impl Dock {
     /// step. True if its width changed (the dock lays itself out again around it).
     pub(super) fn redraw_widget(&mut self, i: usize) -> bool {
         let drawn = self.draw_widget_now(i);
-        self.place_lenses();
         drawn
     }
 
@@ -477,11 +477,11 @@ impl Dock {
         }
         slot.widget.sync(&ctx);
         // (What keeps gently moving is drawn in step with the screen too: see `on_flow_frame`.)
-        if slot.widget.moving() || slot.widget.quick() {
+        if slot.widget.moving() || slot.fizzes() {
             self.strip.flow_frames.start(self.hwnd, WM_APP_WIDGET_FRAME);
-        } else if slot.widget.lively() && !self.strip.lively_on {
+        } else if slot.sways() && !self.strip.lively_on {
             self.strip.lively_on = true;
-            unsafe { SetTimer(self.hwnd, TIMER_LIVELY, LIVELY_MS, None) };
+            unsafe { SetTimer(self.hwnd, TIMER_LIVELY, self.lively_ms(), None) };
         }
         grew
     }
@@ -495,20 +495,20 @@ impl Dock {
     /// `Widget::quick`) goes on the frame clock, which this starts again once the dock is back.
     pub fn on_lively(&mut self) {
         self.strip.lively_on = false;
-        if !self.strip.slots.iter().any(|w| w.widget.lively()) {
+        if !self.strip.slots.iter().any(|w| w.sways()) {
             return;
         }
         if self.away() {
             self.look_again(AWAY_MS);
-        } else if self.strip.slots.iter().any(|w| w.widget.quick()) {
+        } else if self.strip.slots.iter().any(|w| w.fizzes()) {
             self.strip.flow_frames.start(self.hwnd, WM_APP_WIDGET_FRAME);
         } else {
             // (Every firing ends a timer, so it's set again each time.)
-            self.look_again(LIVELY_MS);
+            self.look_again(self.lively_ms());
             let mut grew = false;
             for i in 0..self.strip.slots.len() {
-                let w = &self.strip.slots[i].widget;
-                if w.lively() && !w.moving() {
+                let w = &self.strip.slots[i];
+                if w.sways() && !w.widget.moving() {
                     self.strip.slots[i].drawn.clear();
                     grew |= self.redraw_widget(i);
                 }
@@ -519,7 +519,13 @@ impl Dock {
         }
     }
 
-    fn look_again(&mut self, ms: u32) {
+    /// How long until the next picture of what gently moves.
+    fn lively_ms(&self) -> u32 {
+        let slow = self.strip.slots.iter().all(|s| !s.sways() || s.widget.drifts());
+        if slow { 2 * LIVELY_MS } else { LIVELY_MS }
+    }
+
+    pub(super) fn look_again(&mut self, ms: u32) {
         self.strip.lively_on = true;
         unsafe { SetTimer(self.hwnd, TIMER_LIVELY, ms, None) };
     }
@@ -529,15 +535,15 @@ impl Dock {
         if !self.strip.flow_frames.arrived(self.hwnd, WM_APP_WIDGET_FRAME, generation) {
             return;
         }
-        let quick = self.strip.slots.iter().any(|w| w.widget.quick()) && !self.away();
+        let quick = self.strip.slots.iter().any(|w| w.fizzes()) && !self.away();
         let due = quick && self.strip.lively_at.elapsed() >= LIVELY_GAP;
         if due {
             self.strip.lively_at = std::time::Instant::now();
         }
         let mut grew = false;
         for i in 0..self.strip.slots.len() {
-            let w = &self.strip.slots[i].widget;
-            if w.moving() || due && w.lively() {
+            let w = &self.strip.slots[i];
+            if w.widget.moving() || due && w.sways() {
                 self.strip.slots[i].drawn.clear();
                 grew |= self.redraw_widget(i);
             }
@@ -547,8 +553,8 @@ impl Dock {
         }
         if !quick && !self.strip.slots.iter().any(|w| w.widget.moving()) {
             self.strip.flow_frames.stop();
-            if !self.strip.lively_on && self.strip.slots.iter().any(|w| w.widget.lively()) {
-                self.look_again(if self.away() { AWAY_MS } else { LIVELY_MS });
+            if !self.strip.lively_on && self.strip.slots.iter().any(|w| w.sways()) {
+                self.look_again(if self.away() { AWAY_MS } else { self.lively_ms() });
             }
         }
     }
@@ -658,7 +664,11 @@ impl Dock {
             let left = *self.layout.widget_left.get(i)?;
             (!left.is_nan() && x >= left && x < left + w.state.w).then(|| {
                 let s = widget_scale(&self.cfg, &m);
-                let zone = w.zone_at(x - left).filter(|&z| w.widget.accepts_point(z, y - (m.win_h - m.plate_h), m.plate_h, s));
+                let v = y - (m.win_h - m.plate_h);
+                if let Some(part) = w.widget.part_at(x - left, v) {
+                    return (i, part);
+                }
+                let zone = w.zone_at(x - left).filter(|&z| w.widget.accepts_point(z, v, m.plate_h, s));
                 // (With liquid glass a widget has no dead spots beside its buttons.)
                 let zone = zone.or((self.sizes() && w.widget.id() == crate::widgets::WidgetId::Music).then_some(0));
                 (i, zone)
@@ -783,7 +793,7 @@ impl Dock {
                 self.pointer.mouse = (x, y);
                 let left = self.layout.widget_left.get(i).copied().unwrap_or(0.0);
                 if let Some(w) = self.strip.slots.get_mut(i) {
-                    w.widget.on_drag(x - left);
+                    w.widget.on_drag(x - left, y - (m.win_h - m.plate_h));
                     self.redraw_widget(i);
                 }
                 true
@@ -1106,9 +1116,10 @@ impl Dock {
         }
         match held {
             Held::Slider(i) => {
+                let m = self.metrics();
                 let left = self.layout.widget_left.get(i).copied().unwrap_or(0.0);
                 if let Some(w) = self.strip.slots.get_mut(i) {
-                    w.widget.on_release(x - left);
+                    w.widget.on_release(x - left, y - (m.win_h - m.plate_h));
                     self.redraw_widget(i);
                 }
             }
@@ -1319,6 +1330,7 @@ impl Dock {
             SetTimer(self.hwnd, TIMER_LIST, 1000, None);
         }
         let picked = self.run_menu(entries, Some(centre), Some(Dock::panel_pressed));
+        crate::cards::pick_weather(0);
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_LIST);
         }
@@ -1342,11 +1354,16 @@ impl Dock {
     fn panel_pressed(&mut self, id: usize) -> Option<Vec<crate::menu::Entry>> {
         use crate::cards::win::{PICK, PICKS, play_part};
         let i = LIST_WIDGET.with(|l| l.get())?;
-        let part = play_part(id).or_else(|| crate::topbar::play_part(id).filter(|_| self.cfg.glass().liquid));
+        let part = play_part(id).or_else(|| crate::topbar::play_part(id).filter(|_| self.cfg.widget_look().is_none()));
         if let Some(part) = part {
             self.strip.slots.get_mut(i)?.widget.click(part);
         } else if (PICK..PICK + PICKS).contains(&id) {
-            PANEL_PICK.set(Some(id - PICK));
+            if self.strip.slots.get(i).is_some_and(|s| s.widget.id() == crate::widgets::WidgetId::Weather) {
+                crate::cards::pick_weather(id - PICK);
+                PANEL_PICK.set(Some(0));
+            } else {
+                PANEL_PICK.set(Some(id - PICK));
+            }
         } else {
             return None;
         }
@@ -1447,9 +1464,9 @@ impl Dock {
         true
     }
 
-    /// A right-click offers a widget's three sizes (liquid glass; dragging its edge works too).
+    /// A right-click offers a widget's three sizes (liquid glass's widgets; dragging its edge works too).
     pub(super) fn sizes(&self) -> bool {
-        self.cfg.glass().liquid && !self.cfg.layout.dock_edge.side()
+        self.cfg.widget_look().is_none() && !self.cfg.layout.dock_edge.side()
     }
 
     /// How wide (pixels) each of the three is.
@@ -1571,10 +1588,12 @@ fn colour((r, g, b): crate::cards::Rgb, a: f32) -> windows::UI::Color {
     windows::UI::Color { A: v(a), R: v(r), G: v(g), B: v(b) }
 }
 
-/// Gives a widget of liquid glass what it stands on (see `WidgetSlot::ground`), and the others none.
+/// Gives a widget of liquid glass, or of any look at the side, what it stands on (see
+/// `WidgetSlot::ground`), and the others none.
 fn lay_ground(c: &Compositor, slot: &mut crate::widgets::slot::WidgetSlot, ctx: &crate::widgets::Ctx) -> Result<()> {
     use crate::cards::win::chips;
-    let look = ctx.cfg.dock_look().filter(|l| chips::soft(*l) && !ctx.cfg.layout.dock_edge.side());
+    let side = ctx.cfg.layout.dock_edge.side();
+    let look = ctx.cfg.dock_look().filter(|l| side || chips::soft(*l));
     let to = look.map(|l| crate::widgets::slot::Ground {
         // (Light glass's frost is under every pill of the dock: see `glass_plate`.)
         colour: chips::base(l, ctx.light).filter(|_| slot.song.is_none() && l != crate::config::WidgetStyle::SoftGlass),
@@ -1612,8 +1631,9 @@ fn lay_ground(c: &Compositor, slot: &mut crate::widgets::slot::WidgetSlot, ctx: 
     slot.shades = None;
     let source: Option<CompositionBrush> = if let Some((a, b)) = to.shaded {
         let brush = c.CreateLinearGradientBrush()?;
-        brush.SetStartPoint(v2(0.0, 0.0))?;
-        brush.SetEndPoint(v2(1.0, 1.0))?;
+        // (At the side from the top down: the dock is turned.)
+        brush.SetStartPoint(v2(0.0, if side { 0.5 } else { 0.0 }))?;
+        brush.SetEndPoint(v2(1.0, if side { 0.5 } else { 1.0 }))?;
         let shades = [c.CreateColorGradientStopWithOffsetAndColor(0.0, of(a, 1.0))?, c.CreateColorGradientStopWithOffsetAndColor(1.0, of(b, 1.0))?];
         for stop in &shades {
             brush.ColorStops()?.Append(stop)?;
@@ -1647,7 +1667,7 @@ fn light_up(c: &Compositor, slot: &mut crate::widgets::slot::WidgetSlot, ctx: &c
         if i >= slot.lights.len() {
             let surface = ctx.gfx.new_surface(1.0, 1.0)?;
             let brush = c.CreateSurfaceBrushWithSurface(&surface)?;
-            surface_as_drawn(&brush, ctx.cfg.layout.dock_edge.side(), true)?;
+            surface_as_drawn(&brush, ctx.cfg.layout.dock_edge.side())?;
             let sprite = c.CreateSpriteVisual()?;
             sprite.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
             sprite.SetBrush(&brush)?;
@@ -1691,10 +1711,10 @@ fn light_up(c: &Compositor, slot: &mut crate::widgets::slot::WidgetSlot, ctx: &c
 }
 
 /// A widget's picture at the size it was drawn, centred across.
-/// `double`: on a side dock it's drawn twice as big.
-fn surface_as_drawn(b: &CompositionSurfaceBrush, side: bool, double: bool) -> Result<()> {
+/// (On a side dock it's drawn twice as big.)
+fn surface_as_drawn(b: &CompositionSurfaceBrush, side: bool) -> Result<()> {
     b.SetStretch(CompositionStretch::None)?;
-    if side && double {
+    if side {
         b.SetScale(v2(0.5, 0.5))?;
         b.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::MagLinearMinLinearMipLinear)?;
     }

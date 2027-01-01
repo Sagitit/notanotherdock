@@ -1,6 +1,6 @@
 // Liquid glass's lens (see lens.rs): one piece of glass at rest, drawn from the picture of the
 // screen behind it. Its edge is the rounded bevel of a thick slab: the light there is bent, so the
-// rim shows what lies just outside the glass, squeezed together, and lines behind it turn sharply.
+// rim shows what lies further in, and lines behind it run up to the edge and turn back there.
 // The middle is a soft frost of what is straight behind.
 
 Texture2D sharp : register(t0);
@@ -24,11 +24,8 @@ cbuffer Piece : register(b0)
     // Colour boost, how much bright ground is dimmed (dark glass), how much white is mixed in
     // (light glass), glow along the lit edge.
     float4 tone;
-    // Shadow strength, shadow reach (px), shadow drop (px), and how much of a rim-only piece's
-    // edge shows (0: the whole piece is drawn).
-    float4 shade;
-    // How much of the sharp picture shows at the very edge, how much in the middle, whether the
-    // window shows it flipped left to right, and whether only the rim is drawn.
+    // How much of the sharp picture shows at the very edge, how much in the middle, and whether
+    // the window shows it flipped left to right.
     float4 clear;
 };
 
@@ -101,21 +98,9 @@ float4 lens(Screen i) : SV_Target
     float sd = g.z;
     float depth = max(-sd, 0.0);
 
-    // A soft shadow round the glass (in the room the picture has for it).
-    float under = 0.0;
-    if (shade.x > 0.0)
-    {
-        float far = max(rounded(p - mid - float2(0, shade.z), half_, r).z, 0.0);
-        under = shade.x * smoothstep(0.0, 1.0, 1.0 - far / shade.y);
-    }
     float cover = saturate(0.5 - sd);
     if (cover <= 0.0)
-        return float4(0, 0, 0, under);
-    // Only the bent rim: further in, the live copy underneath shows, which is the same glass.
-    float ring = clear.w > 0.5 ? 1.0 - smoothstep(0.6, 1.0, depth / max(shape.y, 1.0)) : 1.0;
-    if (ring <= 0.0)
-        return float4(0, 0, 0, 0);
-
+        return 0.0;
     // The bevel: a quarter of a circle in section. How far the light is turned there follows from
     // how steep it is (Snell's law), most of all at the very edge.
     float x = 1.0 - saturate(depth / band);
@@ -139,7 +124,8 @@ float4 lens(Screen i) : SV_Target
     else
     for (int k = 0; k < 3; k++)
     {
-        float2 from = p + n * shift * spread[k];
+        // (Inwards, as in slab.rs, and never past the middle.)
+        float2 from = p - n * min(shift * spread[k], max(min(half_.x, half_.y) - depth, 0.0));
         // (Flipped on screen: read what's behind where each spot will show.)
         if (clear.z > 0.5)
             from.x = 2.0 * mid.x - from.x;
@@ -150,7 +136,7 @@ float4 lens(Screen i) : SV_Target
     }
     col = saturate_colour(col, tone.x);
 
-    // The same shade as the live copy (`liquid::shade_table`). White words stay readable on dark
+    // White words stay readable on dark
     // glass: what's bright behind is turned down, colours kept.
     col *= 1.0 - tone.y * smoothstep(0.55, 0.92, dot(col, float3(0.2126, 0.7152, 0.0722)));
     // Light glass lifts what's dark, for dark words, and is milky.
@@ -160,25 +146,15 @@ float4 lens(Screen i) : SV_Target
         col = lerp(col, float3(0.97, 0.97, 0.985), tone.z);
     }
 
-    // Light gathered along the edge, from the top left and, fainter, from the far side, in the
-    // colour of what's behind.
-    float facing = dot(n, float2(-0.64, -0.77));
-    float lit = facing > 0.0 ? facing * facing : 0.7 * facing * facing;
-    float glow = exp(-depth / (4.0 * s)) * (0.25 + 0.75 * lit);
+    // Light gathered along the edge, much the same all round (as in rim.rs), in the colour of
+    // what's behind.
+    float lit = 0.75 + (n.y < 0.0 ? 0.15 : 0.25) * n.y * n.y;
+    float glow = exp(-depth / (3.2 * s)) * lit;
     float3 bright = saturate(saturate_colour(col, 1.15) * 1.2 + 0.3);
     col = lerp(col, bright, saturate(glow * tone.w));
 
     // (A pinch of noise, or smooth skies band.)
     col += (frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
     col = saturate(col);
-    if (shade.w > 0.0)
-    {
-        // Only the rim, fading inwards: what the piece lies on shows through the middle. (Turned
-        // down on dark glass, to sit with that shade.)
-        float rim = saturate(1.0 - depth / band);
-        float there = cover * shade.w * rim * rim;
-        return float4(col * (tone.z > 0.0 ? 1.0 : 0.75) * there, there);
-    }
-    float there = cover * ring;
-    return float4(col * there, there + under * (1.0 - cover));
+    return float4(col, 1.0) * cover;
 }

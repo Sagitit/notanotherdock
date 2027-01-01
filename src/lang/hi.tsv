@@ -224,6 +224,7 @@ Click to see why	कारण देखने के लिए क्लिक �
 Board	बोर्ड
 Flyouts	फ़्लायआउट
 Tiles	टाइलें
+Soft	सॉफ़्ट
 Settings changed elsewhere. Reloaded the file. Please repeat your change.	सेटिंग्स कहीं और बदली गईं। फ़ाइल दोबारा लोड हुई। कृपया बदलाव फिर करें।
 Not Another Dock couldn't save the settings.\n\n{}\n{error}	Not Another Dock सेटिंग्स सहेज नहीं सका।\n\n{}\n{error}
 Auto-hide dock	डॉक अपने-आप छिपाएँ
@@ -332,6 +333,14 @@ the download is too big	डाउनलोड बहुत बड़ा है
 {minutes}m ago	{minutes} मि पहले
 {}h ago	{} घं पहले
 {}d ago	{} दिन पहले
+Now	अभी
+{} now	{} अभी
+{} recently	{} हाल ही में
+Reading saved {} ago	रीडिंग {} पहले सहेजी गई
+{}m	{} मि
+{}h {}m	{} घं {} मि
+{}d {}h	{} दिन {} घं
+config.json has a mistake in it, so the change wasn't saved over it. Fix the mistake (or undo your edit) and try again.	config.json में एक गलती है, इसलिए बदलाव उस पर सहेजा नहीं गया। गलती ठीक करें (या अपना संपादन वापस लें) और फिर से कोशिश करें।
 Best power efficiency	सर्वश्रेष्ठ पावर दक्षता
 Balanced	संतुलित
 Best performance	सर्वश्रेष्ठ प्रदर्शन
@@ -353,10 +362,7 @@ Ethernet	ईथरनेट
 Wi-Fi	वाई-फ़ाई
 Muted	म्यूट
 Mute	म्यूट करें
-Power mode · {}	पावर मोड · {}
-Power Mode	पावर मोड
 Sound output	ध्वनि आउटपुट
-No microphone found	कोई माइक्रोफ़ोन नहीं मिला
 No speakers found	कोई स्पीकर नहीं मिला
 On	चालू
 Off	बंद
@@ -615,6 +621,8 @@ Windows	Windows
 Your own	आपका अपना
 Your own icon	आपका अपना आइकन
 Choose	चुनें
+Match the maximized window	बड़ी की गई विंडो से मिलाएँ
+The bar takes on its colour or blur, so the two look like one	बार उसका रंग या धुंधलापन अपनाता है, ताकि दोनों एक जैसे दिखें
 Window menu	विंडो मेनू
 Your open windows, beside the app's name	आपकी खुली विंडो, ऐप के नाम के पास
 Search button	खोज बटन
@@ -1104,9 +1112,6 @@ Your picture	आपकी तस्वीर
 Dongles need BatteryHub	डोंगल डिवाइस के लिए BatteryHub चाहिए
 No level	स्तर नहीं
 No devices	कोई डिवाइस नहीं
-Low	कम
-In use	उपयोग में
-Device	डिवाइस
 Open BatteryHub	BatteryHub खोलें
 No devices. {HUB_NOTE}	कोई डिवाइस नहीं। {HUB_NOTE}
  (charging)	 (चार्ज हो रहा)
@@ -1120,9 +1125,6 @@ Paused	रुका हुआ
 Memory {}% ({} of {} GB)	मेमोरी {}% ({} / {} GB)
 GPU {g}%	GPU {g}%
 CPU {}%	CPU {}%
-Up	अपलोड
-Free	खाली
-System	सिस्टम
 {} of {} GB	{} / {} GB
 999 KB/s	999 KB/s
 Preparing…	तैयारी हो रही है…
@@ -1136,10 +1138,6 @@ Add symbols	प्रतीक जोड़ें
 Can't update	अपडेट नहीं हो रहा
 Set up	सेट करें
 Offline	ऑफ़लाइन
-Stale	पुराना
-Closed	बंद
-Company	कंपनी
-Market	बाज़ार
 Stocks: add symbols in Settings	स्टॉक: सेटिंग्स में प्रतीक जोड़ें
 {} · {} · {} · as of {}	{} · {} · {} · {} तक
 Weekly	साप्ताहिक
@@ -1150,9 +1148,6 @@ Check Codex CLI sign-in or connection	Codex CLI साइन-इन या क�
 No Claude usage available	Claude उपयोग उपलब्ध नहीं
 Waiting for the next usage reading	अगली रीडिंग की प्रतीक्षा
 Usage	उपयोग
-Provider	प्रदाता
-Status	स्थिति
-No data	डेटा नहीं
 Week	सप्ताह
 Usage window {}	उपयोग अवधि {}
 used so far	अब तक उपयोग
@@ -1175,7 +1170,6 @@ Thunderstorm	आँधी-तूफ़ान
 Set city	शहर चुनें
 City not found	शहर नहीं मिला
 No city	कोई शहर नहीं
-High / low	अधिकतम / न्यूनतम
 High {}, low {}	अधिकतम {}, न्यूनतम {}
 Waiting for the weather…	मौसम की प्रतीक्षा…
 Open the forecast	पूर्वानुमान खोलें
@@ -1229,3 +1223,46 @@ Menus	मेनू
 Match the dock	डॉक से मिलाएँ
 This one looks like the dock's glass again	यह फिर से डॉक के ग्लास जैसा दिखेगा
 Match	मिलाएँ
+Now	अभी
+Feels like	महसूस
+Chance of rain	बारिश की संभावना
+Wind	हवा
+Humidity	नमी
+High	अधिकतम
+Low	न्यूनतम
+Sunrise	सूर्योदय
+Sunset	सूर्यास्त
+Second screen	दूसरी स्क्रीन
+{} of 4 bars	4 में से {} बार
+Wi-Fi is off.	वाई-फ़ाई बंद है।
+No Wi-Fi on this PC.	इस PC में वाई-फ़ाई नहीं है।
+Windows needs location on to list networks.	नेटवर्क दिखाने के लिए Windows को लोकेशन चालू चाहिए।
+Allow location	लोकेशन की अनुमति दें
+Known networks	पहचाने हुए नेटवर्क
+Other networks	अन्य नेटवर्क
+Connecting…	कनेक्ट हो रहा है…
+Didn't connect. Click to try again.	कनेक्ट नहीं हुआ। फिर कोशिश के लिए क्लिक करें।
+Password needed	पासवर्ड चाहिए
+Open, no password	खुला, बिना पासवर्ड
+No networks found.	कोई नेटवर्क नहीं मिला।
+Bluetooth is off.	ब्लूटूथ बंद है।
+No Bluetooth on this PC.	इस PC में ब्लूटूथ नहीं है।
+Working…	काम चल रहा है…
+Click to connect	कनेक्ट करने के लिए क्लिक करें
+Connects when you turn it on	चालू करने पर कनेक्ट होता है
+No paired devices.	कोई पेयर किया डिवाइस नहीं।
+Add a device	डिवाइस जोड़ें
+Windows offers no power modes here.	यहाँ Windows कोई पावर मोड नहीं देता।
+Energy saver	ऊर्जा बचत
+PC screen only	केवल PC स्क्रीन
+Duplicate	डुप्लिकेट
+Extend	विस्तारित करें
+Second screen only	केवल दूसरी स्क्रीन
+Cast to a TV	टीवी पर कास्ट करें
+Another player	दूसरा प्लेयर
+Previous track	पिछला ट्रैक
+Next track	अगला ट्रैक
+Place in the song	गाने में स्थान
+Password	पासवर्ड
+Press Enter to join	जुड़ने के लिए Enter दबाएँ
+The menu key shows more	मेन्यू कुंजी से और विकल्प

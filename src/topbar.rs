@@ -1,7 +1,8 @@
 //! The bar along the top of the screen that goes with liquid glass: menus for the dock, for the
 //! app in front and for the open windows on the left; the weather, network, search, Quick
-//! Settings and the clock on the right. It has no background of its own over the wallpaper, and
-//! frosts over while a window reaches under it.
+//! Settings and the clock on the right. It has no background of its own over the wallpaper,
+//! frosts over while a window reaches under it, and takes on a maximized window's own look
+//! (see [`crate::barmatch`]).
 //!
 //! Every display with a dock gets one. Windows keeps other windows below it (it reserves its
 //! strip, like a taskbar), and it goes away while something is full screen.
@@ -48,10 +49,24 @@ const MARK: f32 = 17.0;
 /// Open the menu in wparam (posted, so one that's still up can finish first).
 const WM_APP_MENU: u32 = WM_APP + 70;
 const WM_APP_FRAME: u32 = WM_APP + 71;
+/// What was read under the bar is here.
+const WM_APP_MATCH: u32 = WM_APP + 72;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_TICK: usize = 1;
 /// It has slid away: it can go for good.
 const TIMER_GONE: usize = 2;
+/// The weather's capsule is drawn again while its sky moves (see `cards::motion`).
+const TIMER_SKY: usize = 3;
+/// How often: the whole bar is drawn for it, and a sky moves slowly.
+const SKY_MS: u32 = 100;
+/// Reads what's under the bar again, once a window that has just come has stopped moving.
+const TIMER_MATCH: usize = 4;
+/// Windows' own maximize and restore take about this long.
+const SETTLE_MS: u32 = 320;
+/// The wait when another window was already matched.
+const SWITCH_MS: u32 = 120;
+/// The fade from one window's colours to the next.
+const MATCH_MS: u32 = 250;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Part {
@@ -123,6 +138,8 @@ struct Words {
     /// Something is being dragged, and whether it's pulled out. (Where the pointer has it isn't
     /// here: only that one moves along then, see [`Bar::follow`].)
     pulled: Option<bool>,
+    /// It has a maximized window's look.
+    matched: bool,
     /// Dark letters (for a light wallpaper) instead of white.
     ink: bool,
     /// How strong the shade behind the letters is (percent), where the wallpaper alone would
@@ -265,6 +282,22 @@ pub(crate) const CAPSULE_PAD: f32 = 7.0;
 /// An item drawn for widget `id`: they're named after it, one for each of its parts.
 fn of_widget(name: &str, id: WidgetId) -> bool {
     name.strip_prefix(id.key()).is_some_and(|rest| rest.starts_with(' '))
+}
+
+/// The weather a brief says, as `cards::motion` wants it: its code, and whether it's day.
+fn sky_of(brief: &Brief) -> Option<(u32, bool)> {
+    use crate::symbols::Symbol;
+    Some(match brief.symbol? {
+        Symbol::Sun => (0, true),
+        Symbol::Moon => (0, false),
+        Symbol::CloudSun => (2, true),
+        Symbol::Cloud => (3, true),
+        Symbol::Fog => (45, true),
+        Symbol::Rain => (61, true),
+        Symbol::Snow => (71, true),
+        Symbol::Storm => (95, true),
+        _ => return None,
+    })
 }
 
 /// What fills a widget's capsule, and its edge. `dark_words`: the bar's letters are dark.
@@ -492,9 +525,9 @@ struct Bar {
     held_at: f32,
     /// The text and the pill.
     marks: ContainerVisual,
-    /// Under them: the widgets' capsules of Liquid glass, each with its lens (`lens.rs`).
+    /// Under them: the widgets' capsules of Liquid glass, each bending what's behind it.
     under: ContainerVisual,
-    capsules: Vec<((WidgetId, f32, f32), ContainerVisual)>,
+    capsules: Vec<(Capsule, ContainerVisual, Option<std::rc::Rc<crate::bevel::Edge>>)>,
     /// Behind the text: the pill under the mouse or an open menu, and the frost.
     pill: SpriteVisual,
     pill_brush: CompositionColorBrush,
@@ -523,6 +556,21 @@ struct Bar {
     /// The full-screen window the bar is away for.
     away: HWND,
     wallpaper: std::sync::Arc<std::sync::OnceLock<crate::mica::Picture>>,
+    /// The maximized window's colours, over everything else the background has.
+    matched: ContainerVisual,
+    /// The window they're from, and the colours now showing.
+    wanted: Option<isize>,
+    colours: Option<crate::barmatch::Colours>,
+    /// The last reading they come from: what opens on the window later is told apart by it.
+    background: Option<crate::barmatch::Reading>,
+    /// Where other windows lie on its top edge.
+    hidden_by: Vec<(i32, i32)>,
+    /// Waiting for a new window to stop moving.
+    settling: bool,
+    /// Not read twice yet: its picture may still have been arriving the first time.
+    new_window: bool,
+    asked: Option<std::time::Instant>,
+    reader: crate::barmatch::Reader,
 }
 
 mod a11y;
@@ -542,6 +590,8 @@ thread_local! {
     /// Times in a row a display that should have a bar didn't get one.
     static TRIES: Cell<u32> = const { Cell::new(0) };
     static BAR_CFG: RefCell<BarConfig> = RefCell::default();
+    /// Their windows, for who can't wait for a bar that's busy.
+    static HWNDS: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
     /// Bars on their way out.
     static LEAVING: RefCell<Vec<Bar>> = const { RefCell::new(Vec::new()) };
     /// The app window last in front (not one of the dock's own menus or panels), if any.
@@ -558,6 +608,14 @@ fn each(f: impl FnMut(&mut Bar)) {
             bars.iter_mut().for_each(f);
         }
     });
+}
+
+/// The windows of all bars.
+pub fn windows() -> Vec<HWND> {
+    HWNDS.with_borrow_mut(|all| {
+        all.retain(|&h| unsafe { IsWindow(HWND(h as *mut _)) }.as_bool());
+        all.iter().map(|&h| HWND(h as *mut _)).collect()
+    })
 }
 
 /// A bar sliding out still shows its glass until it goes.
@@ -796,18 +854,12 @@ pub fn look() {
         front
     };
     FRONT.with(|f| f.set(now));
-    let windows: Vec<RECT> = crate::apps::open_windows().into_iter().filter_map(crate::apps::visible_bounds).collect();
+    let windows: Vec<(isize, RECT)> = crate::apps::open_windows().into_iter().filter_map(|w| Some((w.0 as isize, crate::apps::visible_bounds(w)?))).collect();
     each(|b| {
         b.make_way(fg);
-        b.cover(windows.iter().any(|w| reaches(w, &b.area())));
+        b.under_it(&windows);
         b.refresh();
     });
-}
-
-/// Whether window `w` reaches under the bar at `bar` (more than the pixel or two a snapped
-/// window may stick out).
-fn reaches(w: &RECT, bar: &RECT) -> bool {
-    w.left < bar.right && w.right > bar.left && w.bottom > bar.top && w.top < bar.bottom - 2
 }
 
 fn has_info(mon: HMONITOR) -> bool {
@@ -824,6 +876,7 @@ fn create(engine: &Rc<Engine>, mon: HMONITOR) -> Result<Bar> {
         GetMonitorInfoW(mon, &mut mi).ok()?;
         let m = mi.rcMonitor;
         let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, class, w!("Top bar"), WS_POPUP, m.left, m.top, 100, 30, None, None, instance, None)?;
+        HWNDS.with_borrow_mut(|all| all.push(hwnd.0 as isize));
         build(engine, hwnd, mon, m).inspect_err(|_| {
             let _ = DestroyWindow(hwnd);
         })
@@ -872,9 +925,15 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
     shade.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
     shade.SetOpacity(0.0)?;
     let layers = gfx.root.Children()?;
-    for layer in [&shade, &frost, &fade, &veil] {
+    let matched = c.CreateContainerVisual()?;
+    matched.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+    matched.SetOpacity(0.0)?;
+    // (The shade, for letters on colours both light and dark, lies over the matched colours.)
+    for layer in [&frost, &fade, &veil] {
         layers.InsertAtTop(layer)?;
     }
+    layers.InsertAtTop(&matched)?;
+    layers.InsertAtTop(&shade)?;
     // What stays in one place all day, together, so OLED care can move it.
     let marks = c.CreateContainerVisual()?;
     marks.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
@@ -922,6 +981,15 @@ fn build(engine: &Rc<Engine>, hwnd: HWND, hmon: HMONITOR, monitor: RECT) -> Resu
         dimmed: false,
         away: HWND::default(),
         wallpaper: crate::mica::preload(monitor),
+        matched,
+        wanted: None,
+        colours: None,
+        background: None,
+        hidden_by: Vec::new(),
+        settling: false,
+        new_window: false,
+        asked: None,
+        reader: Default::default(),
     };
     bar.tint();
     Ok(bar)
@@ -1006,7 +1074,7 @@ impl Bar {
     fn round_pill(&self) -> Result<()> {
         let brush = self.gfx.compositor.CreateMaskBrush()?;
         brush.SetSource(&self.pill_brush)?;
-        brush.SetMask(&self.gfx.rounded_brush((PILL * self.s * 0.5).floor(), None)?)?;
+        brush.SetMask(&self.gfx.rounded_brush((PILL * self.s).round() * 0.5, None)?)?;
         self.pill.SetBrush(&brush)
     }
 
@@ -1041,14 +1109,158 @@ impl Bar {
         }
     }
 
+    /// Follows what's under it: the windows, the topmost first.
+    fn under_it(&mut self, windows: &[(isize, RECT)]) {
+        use crate::barmatch::Under;
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !unsafe { GetMonitorInfoW(self.hmon, &mut mi) }.as_bool() {
+            return;
+        }
+        // (A contrast theme, or "Transparency effects" off: the theme's own solid bar.)
+        let wanted = BAR_CFG.with(|c| c.borrow().match_window) && !crate::access::opaque();
+        match crate::barmatch::under(windows, self.area(), mi.rcWork) {
+            Under::Full { window, covered } if wanted && self.away.is_invalid() => {
+                self.cover(false);
+                self.hidden_by = covered;
+                if self.wanted != Some(window) {
+                    self.wanted = Some(window);
+                    self.background = None;
+                    (self.settling, self.new_window) = (true, true);
+                    // (From one maximized window to the next, nothing moves: sooner.)
+                    let wait = if self.colours.is_some() { SWITCH_MS } else { SETTLE_MS };
+                    unsafe { SetTimer(self.hwnd, TIMER_MATCH, wait, None) };
+                } else if !self.settling && self.asked.is_none_or(|t| t.elapsed().as_millis() >= 250) {
+                    self.read();
+                }
+            }
+            under => {
+                self.unmatch();
+                // (With matching off, a maximized window leaves the bar as it was.)
+                self.cover(under == Under::Over);
+            }
+        }
+    }
+
+    /// Asks what's on screen just below it. Not while one of its own panels lies there.
+    fn read(&mut self) {
+        let Some(window) = self.wanted else { return };
+        if self.open.is_some() || !self.away.is_invalid() {
+            return;
+        }
+        self.asked = Some(std::time::Instant::now());
+        // (A title bar's button is 46 wide at 100%.)
+        let button = unsafe { GetDpiForWindow(self.hwnd) }.max(96) as usize * 56 / 96;
+        self.reader.ask(window, self.area(), self.hidden_by.clone(), self.background.clone(), button, self.hwnd, WM_APP_MATCH);
+    }
+
+    /// The reading came back: fades to it if it's a different look.
+    fn read_back(&mut self) {
+        let Some((window, background)) = self.reader.take() else { return };
+        if self.wanted != Some(window) {
+            return;
+        }
+        let mut colours = background.colours.clone();
+        self.background = Some(background);
+        // (The bar of a right-to-left language is drawn mirrored.)
+        if crate::gfx::is_mirrored(self.hwnd) {
+            colours.reverse();
+        }
+        if std::mem::take(&mut self.new_window) {
+            unsafe { SetTimer(self.hwnd, TIMER_MATCH, SETTLE_MS, None) };
+        }
+        if self.colours.as_ref().is_some_and(|now| crate::barmatch::apart(now, &colours) <= 2) {
+            return;
+        }
+        if let Err(e) = self.dress(&colours) {
+            crate::health::log(&format!("top bar couldn't match the window: {}", e.message()));
+            return;
+        }
+        self.colours = Some(colours);
+        self.frosted();
+        self.refresh();
+    }
+
+    /// The matched background in `colours`, fading in over the last one.
+    fn dress(&self, colours: &[[u8; 3]]) -> Result<()> {
+        let c = &self.gfx.compositor;
+        let layer = c.CreateSpriteVisual()?;
+        layer.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+        let solid = |p: [u8; 3]| color((p[0], p[1], p[2], 255));
+        if crate::barmatch::flat(colours) {
+            layer.SetBrush(&c.CreateColorBrushWithColor(solid(colours[colours.len() / 2]))?)?;
+        } else {
+            let across = c.CreateLinearGradientBrush()?;
+            across.SetStartPoint(v2(0.0, 0.0))?;
+            across.SetEndPoint(v2(1.0, 0.0))?;
+            for (i, &p) in colours.iter().enumerate() {
+                let at = (i as f32 + 0.5) / colours.len() as f32;
+                across.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, solid(p))?)?;
+            }
+            layer.SetBrush(&across)?;
+        }
+        let layers = self.matched.Children()?;
+        let fade_in = |visual: &Visual| -> Result<()> {
+            if crate::motion::reduced() {
+                return visual.SetOpacity(1.0);
+            }
+            let a = c.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0, 0.0)?;
+            a.InsertKeyFrame(1.0, 1.0)?;
+            a.SetDuration(crate::gfx::ms(MATCH_MS))?;
+            visual.StartAnimation(h!("Opacity"), &a)
+        };
+        if self.colours.is_none() {
+            // Nothing showing: the whole of it comes.
+            layers.RemoveAll()?;
+            layers.InsertAtTop(&layer)?;
+            fade_in(&self.matched.cast()?)
+        } else {
+            // (Only the one it fades from stays under it.)
+            while layers.Count()? > 1 {
+                let oldest = layers.First()?.Current()?;
+                layers.Remove(&oldest)?;
+            }
+            layers.InsertAtTop(&layer)?;
+            fade_in(&layer.cast()?)
+        }
+    }
+
+    /// Back to its own look.
+    fn unmatch(&mut self) {
+        if self.wanted.take().is_none() {
+            return;
+        }
+        self.settling = false;
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_MATCH);
+        }
+        if self.colours.take().is_none() {
+            return;
+        }
+        let out = || -> Result<()> {
+            if crate::motion::reduced() {
+                return self.matched.SetOpacity(0.0);
+            }
+            let a = self.gfx.compositor.CreateScalarKeyFrameAnimation()?;
+            a.InsertExpressionKeyFrame(0.0, h!("this.StartingValue"))?;
+            a.InsertKeyFrame(1.0, 0.0)?;
+            a.SetDuration(crate::gfx::ms(MATCH_MS))?;
+            self.matched.StartAnimation(h!("Opacity"), &a)
+        };
+        let _ = out();
+        self.frosted();
+    }
+
     /// The background its style asks for. A clear one frosts over while a window reaches under it.
     fn frosted(&self) {
         let style = bar_style();
         let full = matches!(style.as_str(), "blur") || self.covered;
         let progressive = style == "progressive";
-        let _ = self.frost.SetOpacity(if full && !progressive && style != "solid" { 1.0 } else { 0.0 });
-        let _ = self.fade.SetOpacity(if progressive { 1.0 } else { 0.0 });
-        let _ = self.veil.SetOpacity(if full || style != "clear" { 1.0 } else { 0.0 });
+        // (A maximized window's colours are opaque: nothing of its own is needed under them.)
+        let own = self.colours.is_none();
+        let _ = self.frost.SetOpacity(if own && full && !progressive && style != "solid" { 1.0 } else { 0.0 });
+        let _ = self.fade.SetOpacity(if own && progressive { 1.0 } else { 0.0 });
+        let _ = self.veil.SetOpacity(if own && (full || style != "clear") { 1.0 } else { 0.0 });
         self.tint();
     }
 
@@ -1103,7 +1315,7 @@ impl Bar {
     /// Its letters stand on its own background (the theme decides their colour), not on the
     /// wallpaper.
     fn backed(&self) -> bool {
-        self.covered || self.shown.look.style != "clear"
+        self.covered || self.shown.matched || self.shown.look.style != "clear"
     }
 
     fn words(&self) -> Words {
@@ -1128,9 +1340,16 @@ impl Bar {
             }
         }
         let backed = self.covered || look.style != "clear";
-        // On the frost the theme decides, over the wallpaper what's behind it.
-        let ink = if backed { !crate::settings::panel_dark() } else { self.wallpaper.get().is_some_and(light_on_top) };
-        let shade = if backed { 0 } else { self.wallpaper.get().map_or(0, |p| shade_for(p, ink)) };
+        // On a window's colours they decide, on the frost the theme, over the wallpaper what's
+        // behind it.
+        let (ink, shade) = match &self.colours {
+            Some(colours) => crate::barmatch::letters(colours),
+            None if backed => (!crate::settings::panel_dark(), 0),
+            None => {
+                let ink = self.wallpaper.get().is_some_and(light_on_top);
+                (ink, self.wallpaper.get().map_or(0, |p| shade_for(p, ink)))
+            }
+        };
         Words {
             app: front_name(),
             widgets,
@@ -1147,6 +1366,7 @@ impl Bar {
             battery: now.battery,
             clock: if look.date { format!("{}   {}", short_date(), now.time) } else { now.time },
             look,
+            matched: self.colours.is_some(),
             ink,
             shade,
             capsules: CAPSULES.get(),
@@ -1349,8 +1569,25 @@ impl Bar {
             let hold = first - (9.0 * self.s).round();
             r.left = (r.right - stretch.shown()).clamp(hold - (6.0 * self.s).round(), hold);
         }
+        // A widget in a capsule lights up in that very shape; one in colour hides what's behind it,
+        // so the light goes over it.
+        let coloured = match lit {
+            Some(Part::Widget(id)) => {
+                if let (Some(r), None, true, Some((_, (_, to)))) = (&mut at, stretch, self.shown.capsules.is_some(), self.shapes.iter().find(|s| s.0 == id)) {
+                    let out = (CAPSULE_PAD * self.s).round();
+                    (r.left, r.right) = (to.0 - out, to.1 + out);
+                }
+                self.shown.capsules == Some(true)
+            }
+            _ => false,
+        };
+        if let Ok(kids) = self.marks.Children() {
+            let _ = kids.Remove(&self.pill);
+            let _ = if coloured { kids.InsertAtTop(&self.pill) } else { kids.InsertAbove(&self.pill, &self.under) };
+        }
+        let dark = self.shown.ink && self.backed() && !coloured;
         let was = self.pill.Opacity().unwrap_or(0.0) > 0.0;
-        let _ = self.pill_brush.SetColor(color(if self.shown.ink && self.backed() { (0, 0, 0, 255) } else { (255, 255, 255, 255) }));
+        let _ = self.pill_brush.SetColor(color(if dark { (0, 0, 0, 255) } else { (255, 255, 255, 255) }));
         if let Some(r) = at {
             if !was || stretch.is_some() {
                 let _ = self.pill.SetImplicitAnimations(None::<&ImplicitAnimationCollection>);
@@ -1367,7 +1604,7 @@ impl Bar {
             (true, true) => 0.32,
         };
         // On the light frost the pill is black: less of it does the same.
-        let _ = self.pill.SetOpacity(if self.shown.ink && self.backed() { strength * 0.5 } else { strength });
+        let _ = self.pill.SetOpacity(if dark { strength * 0.5 } else { strength });
     }
 
     /// A line of the bar's text, at most `most` DIPs long, and how wide it is.
@@ -1694,8 +1931,11 @@ impl Bar {
             self.drawn_size = (w, h);
         }
         // Where each widget's capsule of glass is, and how much of it there is.
-        let lensed = crate::liquid::own_glass(self.hwnd, self.shown.capsules == Some(false));
+        let lensed = crate::liquid::own_glass(self.hwnd, self.shown.capsules == Some(false) && !self.shown.matched);
+        // (On a window's colours there's nothing behind for glass to bend: flat capsules.)
         let mut glass: Vec<(WidgetId, [f32; 4], f32)> = Vec::new();
+        let moving = crate::cards::motion::now();
+        let mut skies = false;
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
             let mut off = POINT::default();
@@ -1727,8 +1967,17 @@ impl Bar {
                         brush.SetOpacity(whole);
                         brush.SetColor(&fill);
                         ctx.FillRoundedRectangle(&pill, &brush);
+                        if *id == WidgetId::Weather && whole > 0.99
+                            && let (Some(at), Some((code, day))) = (moving, self.shown.widgets.iter().find(|w| w.0 == *id).and_then(|w| sky_of(&w.1)))
+                        {
+                            let pen = crate::cards::Pen { ctx: &ctx, dwrite: &dwrite, s, dark: !self.shown.ink, accent: Default::default() };
+                            let r = D2D_RECT_F { left: pill.rect.left / s, top: pill.rect.top / s, right: pill.rect.right / s, bottom: pill.rect.bottom / s };
+                            let light = !coloured && self.shown.ink;
+                            pen.rounded(r, pill.radiusX / s, || crate::cards::motion::weather(&pen, code, day, r, at, light))?;
+                            skies = true;
+                        }
                         brush.SetColor(&rim);
-                        ctx.DrawRoundedRectangle(&pill, &brush, 1.0, None);
+                        ctx.DrawRoundedRectangle(&crate::gfx::ring(pill.rect, pill.radiusX, 1.0), &brush, 1.0, None);
                     }
                     brush.SetColor(&ink);
                 }
@@ -1821,55 +2070,104 @@ impl Bar {
             drawing.end()?;
             result?;
         }
+        unsafe {
+            if skies {
+                SetTimer(self.hwnd, TIMER_SKY, SKY_MS, None);
+            } else {
+                let _ = KillTimer(self.hwnd, TIMER_SKY);
+            }
+        }
         self.dress_capsules(&glass)
     }
 
-    /// Puts a lens under each of `glass`'s capsules (x, y, width, height), and takes away the
+    /// The next picture of the weather's sky, while the bar can be seen there.
+    fn sky(&mut self) {
+        let mut r = RECT::default();
+        let seen = unsafe { IsWindowVisible(self.hwnd).as_bool() && GetWindowRect(self.hwnd, &mut r).is_ok() && self.items.iter().filter(|m| of_widget(&m.item.name, WidgetId::Weather)).any(|m| {
+            let (left, _, _) = m.at(1.0);
+            let x = if crate::gfx::is_mirrored(self.hwnd) { r.right - 1 - left as i32 } else { r.left + left as i32 };
+            WindowFromPoint(POINT { x, y: (r.top + r.bottom) / 2 }) == self.hwnd
+        }) };
+        if seen {
+            let _ = self.paint();
+        }
+    }
+
+    /// Puts bent glass under each of `glass`'s capsules (x, y, width, height), and takes away the
     /// ones that have gone.
     fn dress_capsules(&mut self, glass: &[(WidgetId, [f32; 4], f32)]) -> Result<()> {
         let under = self.under.Children()?;
-        let key = |id, rect| capsule_key(id, rect, self.s);
-        self.capsules.retain(|(old, host)| {
+        let bend = crate::lens::look(crate::material::Part::TopBar).bend;
+        let key = |id, rect| capsule_key(id, rect, self.s, bend, self.shown.ink);
+        self.capsules.retain(|(old, host, _)| {
             let stays = glass.iter().any(|&(id, rect, _)| key(id, rect) == *old);
             if !stays {
-                crate::lens::forget(host);
                 let _ = under.Remove(host);
             }
             stays
         });
         let c = self.gfx.compositor.clone();
+        let area = if glass.is_empty() || crate::access::opaque() { None } else { crate::liquid::area(&c, self.hwnd) };
+        let Some(area) = area else {
+            crate::liquid::leave(self.hwnd);
+            self.capsules.clear();
+            return under.RemoveAll();
+        };
+        area.set_light(self.shown.ink);
         for &(id, rect, whole) in glass {
             let key = key(id, rect);
             let host = match self.capsules.iter().find(|h| h.0 == key) {
-                Some((_, host)) => host.clone(),
+                Some((_, host, _)) => host.clone(),
                 None => {
                     let host = c.CreateContainerVisual()?;
                     let body = c.CreateSpriteVisual()?;
                     host.Children()?.InsertAtTop(&body)?;
                     under.InsertAtTop(&host)?;
-                    crate::lens::add(&c, self.hwnd, &host, &body, None, crate::lens::Kind::Bar, key.1, key.2, &[]);
-                    self.capsules.push((key, host.clone()));
+                    let place = crate::slab::Place {
+                        at: ["X", "Y"].map(|a| format!("q.Offset.{a} + {}", area.pad)),
+                        scale: ["1", "1"],
+                        with: Vec::new(),
+                    };
+                    let mask = |part| crate::rim::fading(&self.gfx, key.1, key.2, part)?.cast::<CompositionBrush>();
+                    body.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+                    let fading = Some((crate::rim::FADING, crate::slab::band(key.1, key.1, key.2)));
+                    let edge = crate::bevel::fill(&c, &body, &host, &area.visual, &place, (key.1, (rect[2], rect[3]), key.2), bend, &mask, crate::bevel::Shape { fading, ..Default::default() })?;
+                    crate::rim::sheen(&self.gfx, &host.Children()?, &body, (key.1, key.2, self.shown.ink, crate::config::Edge::Bottom), &|_| {})?.SetOpacity(crate::rim::FADING)?;
+                    if !self.shown.ink {
+                        // Turned down on dark glass, to sit with the bar's own shade.
+                        let shade = c.CreateMaskBrush()?;
+                        shade.SetSource(&c.CreateColorBrushWithColor(crate::gfx::color((0, 0, 0, 255)))?)?;
+                        shade.SetMask(&mask(crate::slab::Part::All)?)?;
+                        let over = c.CreateSpriteVisual()?;
+                        over.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+                        over.SetBrush(&shade)?;
+                        over.SetOpacity(0.25)?;
+                        host.Children()?.InsertAtTop(&over)?;
+                    }
+                    self.capsules.push((key, host.clone(), edge));
                     host
                 }
             };
             host.SetOffset(v3(rect[0], rect[1], 0.0))?;
             host.SetSize(v2(rect[2], rect[3]))?;
             host.SetOpacity(whole)?;
-            crate::lens::light(&host, self.shown.ink);
-            crate::lens::place(&host, rect);
         }
         Ok(())
     }
 }
 
-/// Placement and width can change in place. The lens is made with its radius and scale.
-fn capsule_key(id: WidgetId, rect: [f32; 4], s: f32) -> (WidgetId, f32, f32) {
-    (id, rect[3] * 0.5, s)
+/// A capsule's widget, corners, scale and bend, whether its glass is light, and who bends it.
+type Capsule = (WidgetId, f32, f32, f32, bool, bool);
+
+/// Placement and width can change in place. The glass is made with its radius, scale
+/// and bend.
+fn capsule_key(id: WidgetId, rect: [f32; 4], s: f32, bend: f32, light: bool) -> Capsule {
+    (id, rect[3] * 0.5, s, bend, light, crate::bevel::on())
 }
 
 #[test]
-fn a_capsule_keeps_its_lens_only_at_the_same_radius_and_scale() {
-    let key = |rect, s| capsule_key(WidgetId::Weather, rect, s);
+fn a_capsule_keeps_its_glass_only_at_the_same_radius_and_scale() {
+    let key = |rect, s| capsule_key(WidgetId::Weather, rect, s, 40.0, false);
     let first = key([0.0, 0.0, 80.0, 24.0], 1.0);
     assert_eq!(first, key([5.0, 1.0, 90.0, 24.0], 1.0));
     assert_ne!(first, key([0.0, 0.0, 80.0, 24.0], 1.01));
@@ -2410,6 +2708,8 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
         return;
     };
     let front = FRONT.with(|f| f.get());
+    // (Each panel opens with nothing clicked.)
+    crate::cards::pick_weather(0);
     let mut traffic = Traffic::default();
     let keyboards = if part == Part::Language { crate::language::read() } else { None };
     let (entries, list) = match part {
@@ -2449,6 +2749,10 @@ fn run_menu(hwnd: HWND, part: Part, second: bool) {
             with(hwnd, Bar::refresh);
             resized = Some(*size);
             Reply::Keep(size_menu(id))
+        }
+        Event::Toggled(k) if part == Part::Widget(WidgetId::Weather) && (crate::cards::win::PICK..crate::cards::win::PICK + crate::cards::win::PICKS).contains(&k) => {
+            crate::cards::pick_weather(k - crate::cards::win::PICK);
+            Reply::Keep(widget_menu(WidgetId::Weather))
         }
         Event::Toggled(WIFI) if part == Part::Network => {
             crate::quick::set_wifi(!crate::quick::network_state().0.unwrap_or(false));
@@ -2771,6 +3075,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     let _ = TrackMouseEvent(&mut t);
                 }
             }
+            if let Some(monitor) = with(hwnd, |b| b.monitor) {
+                crate::liquid::expect(monitor);
+            }
             if !with(hwnd, Bar::drag).unwrap_or(false) {
                 hovered(hwnd, at());
             }
@@ -2873,22 +3180,30 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             LRESULT(0)
         }
+        WM_TIMER if wp.0 == TIMER_MATCH => {
+            unsafe {
+                let _ = KillTimer(hwnd, TIMER_MATCH);
+            }
+            with(hwnd, |b| {
+                b.settling = false;
+                b.read();
+            });
+            LRESULT(0)
+        }
+        WM_APP_MATCH => {
+            with(hwnd, |b| b.read_back());
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == TIMER_SKY => {
+            with(hwnd, |b| b.sky());
+            LRESULT(0)
+        }
         WM_TIMER if wp.0 == TIMER_TICK => {
             tick(hwnd);
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
-}
-
-#[test]
-fn the_bar_frosts_only_for_windows_reaching_under_it() {
-    let bar = RECT { left: 0, top: 0, right: 1920, bottom: 30 };
-    let at = |left, top, right, bottom| RECT { left, top, right, bottom };
-    assert!(!reaches(&at(0, 30, 1920, 1080), &bar), "a maximized window");
-    assert!(!reaches(&at(0, 29, 1920, 1080), &bar));
-    assert!(reaches(&at(300, 10, 900, 700), &bar));
-    assert!(!reaches(&at(1920, 0, 3840, 1080), &bar), "one on the next display");
 }
 
 #[test]

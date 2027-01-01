@@ -76,12 +76,22 @@ impl Part {
 
 /// How soft the glass is for each step of the Blur slider (Gaussian sigma, px at 100%).
 const FROST: f32 = 2.0;
-/// How much of what's behind, when bright, dark glass takes off so white words and pictures read.
-const DIM: f32 = 0.24;
-/// How milky light glass is, under dark words.
-const MILK: f32 = 0.18;
-/// What small words add to the dock's tint (of 255) on pop-ups: about a tenth.
-const WORDS_TINT: u8 = 26;
+/// How much of what's behind, when bright, dark glass takes off so white words and pictures read,
+/// and from how bright on. All the rest stays as bright as it is: glass darker than what's round it
+/// looks like smoked plastic.
+pub const DIM: f32 = 0.3;
+pub const DIM_FROM: f32 = 0.62;
+/// How much soft grey dark glass mixes into what's behind: a touch, so that it has a body of its
+/// own over black. (More of it, and the glass turns to frosted plastic: the colours go.)
+const MIST: f32 = 0.05;
+/// How milky light glass is, under dark words: white enough to stand out as bright glass, clear enough
+/// to keep the colours behind it.
+const MILK: f32 = 0.17;
+/// How much stronger the colours are in light glass: the white in it takes that much off again.
+pub const LIGHT_VIVID: f32 = 1.2;
+/// What small words add to the dock's tint (of 255) on pop-ups: a touch of dark, about a tenth of white.
+pub const WORDS_DARK: u8 = 5;
+pub const WORDS_LIGHT: u8 = 26;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Material {
@@ -92,14 +102,15 @@ pub struct Material {
     /// How far the edge bends, in the Settings slider's units.
     pub bend: f32,
     pub dim: f32,
+    pub mist: f32,
     pub milk: f32,
     /// How strong the dark tint is (%).
     pub tint: f32,
     /// How bright the edge's highlight is (%), and whether it follows the mouse.
     pub rim: f32,
     pub follow: bool,
-    /// Added to the dock's tint (of 255).
-    pub extra_tint: u8,
+    /// Whether small words stand on it: a little more of the dock's tint.
+    pub words: bool,
 }
 
 /// `part`'s glass as the settings have it.
@@ -114,11 +125,12 @@ pub fn of(part: Part, cfg: &Config) -> Material {
         vivid: own.vivid.unwrap_or(a.liquid_vivid) * 1.12,
         bend: own.bend.unwrap_or(a.liquid_bend),
         dim: DIM,
+        mist: MIST,
         milk: MILK,
         tint: own.dark.unwrap_or(a.liquid_dark),
         rim: own.rim.unwrap_or(a.liquid_rim),
         follow: a.liquid_follow,
-        extra_tint: if words { WORDS_TINT } else { 0 },
+        words,
     }
 }
 
@@ -132,8 +144,7 @@ mod tests {
         let dock = of(Part::Dock, &cfg);
         for part in Part::ALL {
             let m = of(part, &cfg);
-            assert_eq!(Material { extra_tint: 0, ..m }, dock, "{part:?}");
-            assert!(m.extra_tint <= 26, "{part:?}");
+            assert_eq!(Material { words: false, ..m }, dock, "{part:?}");
         }
         assert_eq!(Part::of_class("HarborDockMenu"), Part::Menu);
         assert_eq!(Part::of_class("HarborDockWindow"), Part::Dock);

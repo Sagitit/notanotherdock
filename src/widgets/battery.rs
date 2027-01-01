@@ -337,15 +337,14 @@ static WANTED: AtomicUsize = AtomicUsize::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
 
 fn start() {
-    if STARTED.swap(true, Ordering::Relaxed) {
+    if STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
     std::thread::spawn(|| loop {
-        if WANTED.load(Ordering::Relaxed) == 0 {
-            STARTED.store(false, Ordering::Relaxed);
+        if WANTED.load(Ordering::SeqCst) == 0 && super::reader_leaves(&WANTED, &STARTED) {
             return;
         }
-        if super::dock_shown() {
+        if super::seen(WidgetId::Battery) {
             let (now, silent) = with_bluetooth(read_devices().unwrap_or_default(), super::bluetooth::connected());
             let quieter = SILENT.lock().is_ok_and(|mut s| std::mem::replace(&mut *s, silent.clone()) != silent);
             let changed = DEVICES.lock().map(|mut d| {
@@ -389,7 +388,7 @@ pub struct BatteryWidget {
 
 impl Default for BatteryWidget {
     fn default() -> Self {
-        WANTED.fetch_add(1, Ordering::Relaxed);
+        WANTED.fetch_add(1, Ordering::SeqCst);
         BatteryWidget { devices: None, shown: 0, first: 0, scrolls: false, restored: false, flow: Default::default(), drawn_first: 0, slosh: Default::default(), liquid: false, motion: false, lively: false, quick: false, born: std::time::Instant::now(), charging: Vec::new() }
     }
 }
@@ -450,25 +449,10 @@ impl Widget for BatteryWidget {
             Some(d) if d.is_empty() => Some(crate::lang::t("No devices")),
             _ => None,
         };
-        if ctx.cfg.layout.dock_edge.side() {
+        if ctx.cfg.layout.dock_edge.side() && message.is_some() {
             self.flow.reset();
-            // (The next one shows too once there's a second row.)
-            self.scrolls = devices.len() > 1 + usize::from(super::paint::rail_extra(ctx) >= 2);
-            self.first %= devices.len().max(1);
-            self.shown = devices.len().min(1);
-            if let Some(d) = devices.get(self.first) {
-                let value = format!("{}{}%", if d.charging { "+" } else { "" }, d.percent);
-                let colour = if d.charging { super::fizz::colour(d.percent, (0.24, 0.80, 0.45)) } else if d.percent <= 20 {
-                    (1., 0.35, 0.28)
-                } else if ctx.light { (0.08, 0.31, 0.70) } else { (0.55, 0.84, 1.) };
-                let state = if d.charging { crate::lang::t("Charging") } else if d.percent <= 20 { crate::lang::t("Low") } else { crate::lang::t("In use") };
-                let next = &devices[(self.first + 1) % devices.len()];
-                let pct = format!("{}%", next.percent);
-                let second = if devices.len() > 1 { (next.name.as_str(), pct.as_str()) } else { (crate::lang::t("Power"), state) };
-                return super::paint::rail_details(ctx, surface, glyph(d.kind), Face::Icon, &value, self.first,
-                    super::paint::Detail::Meter(d.percent as f32 / 100., colour), &[(crate::lang::t("Device"), &d.name), second]);
-            }
-            return super::paint::rail_tile(ctx, surface, crate::lang::t("Battery"), Face::Text, if self.devices.is_none() { "…" } else { crate::lang::t("None") }, 0);
+            (self.shown, self.scrolls) = (0, false);
+            return crate::cards::win::rail::notice(ctx, surface, crate::lang::t("Battery"), if self.devices.is_none() { "\u{2026}" } else { crate::lang::t("None") });
         }
         if let (Some(look), None) = (ctx.cfg.dock_look(), message) {
             use crate::cards::win::chips;

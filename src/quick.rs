@@ -8,7 +8,11 @@
 
 mod a11y;
 mod fx;
+mod room;
 mod soft;
+mod profiles;
+mod sources;
+mod sub;
 mod windows_grid;
 pub(crate) use soft::Carry;
 
@@ -65,6 +69,11 @@ const TIMER_HIDE: usize = 1;
 const TIMER_POLL: usize = 2;
 /// Each step of the change into (or out of) choosing tiles.
 const TIMER_EDIT: usize = 3;
+/// A carried control has stayed over a place that's taken.
+const TIMER_AIM: usize = 4;
+const DWELL: u32 = 120;
+/// The carry window goes, a moment after what was on it.
+const TIMER_CARRY: usize = 5;
 /// How long that change takes (ms).
 fn edit_ms() -> f32 {
     crate::motion::msf(420.0, crate::motion::Kind::Popup)
@@ -89,10 +98,6 @@ enum Slider {
     Mic,
 }
 
-/// What on_click asks the window to do: choose the speakers, or the microphone.
-const SPEAKERS: &str = "#speakers";
-const MICS: &str = "#mics";
-
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Hit {
     /// One of your tiles (index into the ones shown).
@@ -116,6 +121,10 @@ enum Hit {
     Media(usize),
     /// While editing: the corner that resizes a control.
     Grip(Item),
+    /// The part of a control (its name, or the arrow beside it) that opens its submenu.
+    Open(Item),
+    /// The name over a slider, which opens its submenu.
+    More(Slider),
 }
 
 /// What in the panel moves when it's clicked or changes.
@@ -145,9 +154,15 @@ struct Resize {
     rows: f32,
 }
 
-// Even a smaller preview must leave the sliders in place.
-fn grid_end(soft: bool, held: Option<Resize>, rows: impl FnOnce() -> f32) -> f32 {
-    let rows = held.map_or_else(rows, |h| h.rows);
+/// Everything as it was when a control was taken in hand (the soft look): the others make room
+/// from there at every move, so they're back in their places once it's out of their way.
+struct Before {
+    items: Vec<(Item, soft::Spot)>,
+    rows: f32,
+}
+
+/// Where the controls end, `rows` tall.
+fn grid_end(soft: bool, rows: f32) -> f32 {
     if soft { soft::TOP + rows * soft::STEP - 4.0 } else { TILE_Y + rows * PITCH }
 }
 
@@ -698,6 +713,7 @@ struct Quick {
     /// (Soft look.) The sizes chosen, and where what's playing is.
     arranged: crate::tiles::Layout,
     win_sizes: crate::tiles::WindowsSizes,
+    before: Option<Before>,
     // The neighbours make room without changing the saved size.
     preview: Option<Size>,
     pull_pending: Cell<bool>,
@@ -713,6 +729,8 @@ struct Quick {
     shown: RefCell<Vec<(Key, Option<Symbol>, bool)>>,
     /// The last frame drawn had something moving in it.
     was_moving: bool,
+    /// Where it was, if that's all that changed.
+    moved_in: Option<RECT>,
     /// The slider being dragged.
     sliding: Option<Slider>,
     /// The soft look's knob that's held or was last, how far it has turned to glass, and since when.
@@ -746,6 +764,9 @@ struct Quick {
     /// pixels, in the new layout), and since when.
     moves: Vec<(Item, D2D_RECT_F)>,
     move_anim: Option<std::time::Instant>,
+    /// Controls that don't glide but go where they were and come where they'll be: added, taken
+    /// away, or moved on to another row.
+    hops: Vec<soft::Hop>,
     /// Keep the loose glass aligned until its tiles land.
     move_grows: bool,
     /// Where the "Add" heading started from as they glide (window pixels, new layout).
@@ -785,8 +806,13 @@ struct Quick {
     /// far from their place the sliders set out (DIPs).
     hold: f32,
     low_from: f32,
+    /// And how far from theirs the empty places do (pixels).
+    slid: f32,
     /// It opens down, from the bar along the top.
     down: bool,
+    /// The submenu shown, and what was chosen in it that the window still has to do.
+    sub: Option<sub::Sub>,
+    chosen: Option<sub::Chosen>,
 }
 
 /// What Quick Settings shows (from Settings).
@@ -819,8 +845,9 @@ impl Opts {
 #[derive(Clone, Copy)]
 struct Drag {
     item: Item,
-    /// (Soft look.) What it's over and has already changed places with.
-    over: Option<Item>,
+    /// (Soft look.) The place it's over. The others make room there: at once if it's free, else
+    /// once it has stayed for [`DWELL`], so that what it only passes over keeps still.
+    aim: soft::Place,
     /// Where the mouse went down, and where on the tile.
     down: (f32, f32),
     grab: (f32, f32),
@@ -833,6 +860,11 @@ struct Drag {
 /// A tile gliding to its new place takes this long (ms).
 fn tile_ms() -> f32 {
     crate::motion::msf(260.0, crate::motion::Kind::Popup)
+}
+
+/// The whole pixels `r` takes up, with `edge` more all round, drawn `lift` lower.
+fn pixels_round(r: D2D_RECT_F, edge: f32, lift: f32) -> RECT {
+    RECT { left: (r.left - edge).floor() as i32, top: (r.top - edge + lift).floor() as i32, right: (r.right + edge).ceil() as i32, bottom: (r.bottom + edge + lift).ceil() as i32 }
 }
 
 fn lerp_rect(a: D2D_RECT_F, b: D2D_RECT_F, t: f32) -> D2D_RECT_F {
@@ -903,6 +935,8 @@ pub fn close() {
         }
         c.open = false;
         c.sliding = None;
+        c.sub = None;
+        c.hold = 0.0;
         // A change into or out of choosing tiles stops where it is (its picture stays whole
         // while it fades); opening again puts it right.
         if c.edit_anim.take().is_some() {
@@ -911,7 +945,7 @@ pub fn close() {
             }
         }
         // Tiles on the move stop where they're going; one being dragged is dropped in place.
-        if c.drag.take().is_some_and(|d| d.started) || c.resizing.take().is_some() {
+        if c.let_go() {
             c.keep();
         }
         c.clear_preview();
@@ -1002,6 +1036,8 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
         c.arranged = crate::tiles::Layout::load();
         c.win_sizes = crate::tiles::WindowsSizes::load();
         c.resizing = None;
+        c.before = None;
+        c.sub = None;
         c.moves_on.get_mut().clear();
         c.shown.get_mut().clear();
         c.editing = false;
@@ -1016,7 +1052,7 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
             let _ = KillTimer(c.hwnd, TIMER_HIDE);
             SetTimer(c.hwnd, TIMER_POLL, 1000, None);
         }
-        c.stage.how = if c.down && crate::config::Config::load().0.bar() { crate::morph::How::Quick } else { crate::morph::How::Rise };
+        c.stage.how = crate::morph::How::Bloom;
         c.stage.grow(c.hwnd, &c.gfx.compositor, &c.glass(), true);
         refresh_async(shown, c.opts.brightness_scope());
         c.hwnd
@@ -1116,11 +1152,13 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
             pull_pending: Cell::new(false),
             ignore_release: false,
             resizing: None,
+            before: None,
             settling: false,
             menu_item: None,
             moves_on: RefCell::default(),
             shown: RefCell::default(),
             was_moving: false,
+            moved_in: None,
             sliding: None,
             knob: (None, 0.0, std::time::Instant::now()),
             tracking: false,
@@ -1140,6 +1178,7 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
             frames: crate::frames::FrameClock::new(),
             moves: Vec::new(),
             move_anim: None,
+            hops: Vec::new(),
             move_grows: false,
             add_from: None,
             drag: None,
@@ -1160,7 +1199,10 @@ fn create(engine: &Rc<Engine>) -> Option<Quick> {
             recent: None,
             hold: 0.0,
             low_from: 0.0,
+            slid: 0.0,
             down: false,
+            sub: None,
+            chosen: None,
         })
     }
 }
@@ -1222,14 +1264,27 @@ impl Quick {
         self.placed().into_iter().map(|x| (x.0, at(x.1.left, first.left), at(x.1.top, first.top))).collect()
     }
 
-    /// Keeps everything at `places`, in the order it reads there.
-    fn settle(&mut self, mut places: Vec<(Item, usize, usize)>) {
+    /// Keeps everything where it's laid, less the rows left empty, in the order it reads there.
+    fn settle(&mut self, laid: Vec<(Item, soft::Spot)>) {
+        let mut spots: Vec<_> = laid.iter().map(|x| x.1).collect();
+        soft::close_rows(&mut spots);
+        let mut places: Vec<_> = laid.iter().zip(spots).map(|(x, ((col, row), _))| (x.0, col, row)).collect();
         places.sort_by_key(|x| (x.2, x.1));
         // (Buttons this PC can't show keep their turn.)
         let mut shown = places.iter().map(|x| x.0);
         let order = self.order().into_iter().map(|item| if places.iter().any(|x| x.0 == item) { shown.next().unwrap_or(item) } else { item }).collect();
         self.set_order(order);
         self.arranged.places = places;
+    }
+
+    /// The tiles shown, in this order. (Those this PC can't show keep their turn.)
+    fn reorder(&mut self, shown: Vec<Tile>) {
+        let mut order = shown.into_iter();
+        for i in 0..self.tiles.len() {
+            if self.tile_available(self.tiles[i]) {
+                self.tiles[i] = order.next().unwrap_or(self.tiles[i]);
+            }
+        }
     }
 
     /// Gives every button the size it has now, so that it keeps it whatever moves.
@@ -1252,9 +1307,76 @@ impl Quick {
     }
 
     fn take_away(&mut self, item: Item) {
+        let mut laid = if self.soft { self.laid() } else { Vec::new() };
         let mut order = self.order();
         order.retain(|&x| x != item);
         self.set_order(order);
+        if let Some(gone) = laid.iter().position(|x| x.0 == item) {
+            let mut spots: Vec<_> = laid.iter().map(|x| x.1).collect();
+            soft::remove(&mut spots, gone);
+            laid.remove(gone);
+            self.settle(laid.into_iter().zip(spots).map(|(x, spot)| (x.0, spot)).collect());
+        }
+    }
+
+    /// (Soft look.) Everything shown, where it is.
+    fn laid(&self) -> Vec<(Item, soft::Spot)> {
+        let sizes = self.items();
+        self.places().into_iter().filter_map(|(item, col, row)| Some((item, ((col, row), sizes.iter().find(|x| x.0 == item)?.1)))).collect()
+    }
+
+    /// (Soft look.) Lays the controls out by `change`, which gets where they all were before
+    /// `item` was taken in hand, and which of them it is.
+    fn relaid(&self, item: Item, change: impl FnOnce(&[soft::Spot], usize) -> Vec<soft::Spot>) -> Vec<(Item, soft::Spot)> {
+        let mut laid = self.before.as_ref().map_or_else(|| self.laid(), |b| b.items.clone());
+        // (One this PC stopped showing meanwhile is in nobody's way.)
+        laid.retain(|x| !matches!(x.0, Item::Tile(tile) if !self.tile_available(tile)));
+        let Some(i) = laid.iter().position(|x| x.0 == item) else { return laid };
+        let spots: Vec<_> = laid.iter().map(|x| x.1).collect();
+        laid.iter().map(|x| x.0).zip(change(&spots, i)).collect()
+    }
+
+    /// (Soft look.) A control is taken in hand: the others make room from how it all is now.
+    fn take_in_hand(&mut self) {
+        let (items, rows) = (self.laid(), self.grid_rows());
+        self.show_laid(&items);
+        self.before = Some(Before { items, rows });
+    }
+
+    /// (Soft look.) Shows that layout, without making it the one you chose yet.
+    fn show_laid(&mut self, laid: &[(Item, soft::Spot)]) {
+        self.arranged.places = laid.iter().map(|&(item, ((col, row), _))| (item, col, row)).collect();
+    }
+
+    /// (Soft look.) `item` is `size` from now on: the others make room or close up.
+    fn resize_now(&mut self, item: Item, size: Size) {
+        let laid = self.relaid(item, |all, i| soft::resize(all, i, size));
+        self.arranged.set(item, size);
+        self.before = None;
+        self.settle(laid);
+    }
+
+    /// (Soft look.) `item` is at `to` from now on.
+    fn move_now(&mut self, item: Item, to: soft::Place) {
+        let laid = self.relaid(item, |all, i| soft::make_room(all, i, (to, all[i].1)));
+        self.before = None;
+        self.settle(laid);
+    }
+
+    /// Lets go of what's held, which stays as it's shown. Whether there was anything.
+    fn let_go(&mut self) -> bool {
+        let held = self.drag.take().is_some_and(|d| d.started) | self.resizing.take().is_some();
+        if self.before.take().is_some() {
+            let laid = self.laid();
+            self.settle(laid);
+        }
+        held
+    }
+
+    /// How many rows the panel is kept for while something's held: it stays where it is until
+    /// that's let go of.
+    fn kept_rows(&self) -> Option<f32> {
+        self.resizing.map(|h| h.rows).or_else(|| self.before.as_ref().map(|b| b.rows))
     }
 
     fn add(&mut self, item: Item) {
@@ -1268,6 +1390,10 @@ impl Quick {
                     self.win_sizes.set(t, Size::Small);
                 }
             }
+        }
+        if self.soft {
+            let laid = self.laid();
+            self.settle(laid);
         }
     }
 
@@ -1293,8 +1419,27 @@ impl Quick {
         if self.soft { self.soft_rows() } else { windows_grid::rows(&self.win_grid()) }
     }
 
+    /// Where the ones to add start: right under the controls, which reach further down while
+    /// something held needs another row.
     fn spares_y(&self) -> f32 {
-        grid_end(self.soft, self.resizing, || self.grid_rows())
+        let rows = self.grid_rows();
+        grid_end(self.soft, self.kept_rows().map_or(rows, |kept| kept.max(rows)))
+    }
+
+    /// Where they start in the panel as it stands. (What moves down meanwhile takes the room of
+    /// the ones to add: the sliders and the panel itself keep still.)
+    fn stands_y(&self) -> f32 {
+        grid_end(self.soft, self.kept_rows().unwrap_or_else(|| self.grid_rows()))
+    }
+
+    /// How much shows of something that ends at `bottom` (window pixels): it's gone before it
+    /// would reach the sliders.
+    fn above_sliders(&self, bottom: f32) -> f32 {
+        if self.sliders.is_empty() || self.edit_anim.is_some() {
+            return 1.0;
+        }
+        let top = (self.sliders_y() + self.head()) * self.s;
+        ((top - bottom) / (8.0 * self.s)).clamp(0.0, 1.0)
     }
 
     fn add_h(&self) -> f32 {
@@ -1308,7 +1453,7 @@ impl Quick {
             let r = self.stage.panel();
             return (r.bottom - r.top) as f32 / self.s - FOOT_H - SLIDER_PAD - self.slider_h() * self.sliders.len() as f32;
         }
-        self.spares_y() + self.add_h() * self.add_open + if self.soft { 4.0 } else { SLIDER_PAD } + self.low_from * (1.0 - self.moved())
+        self.stands_y() + self.add_h() * self.add_open + if self.soft { 4.0 } else { SLIDER_PAD } + self.low_from * (1.0 - self.moved())
     }
 
     fn height(&self) -> f32 {
@@ -1327,7 +1472,8 @@ impl Quick {
     /// How far down everything is drawn (pixels) while the panel is kept taller than it is:
     /// above the dock, what's at the bottom stays put.
     fn lift(&self) -> f32 {
-        if self.hold == 0.0 || self.down || self.resizing.is_some() { 0.0 } else { ((self.hold - self.height()) * self.s).round() }
+        let kept = self.hold.max(self.sub_height());
+        if kept == 0.0 || self.down || self.kept_rows().is_some() { 0.0 } else { ((kept.max(if self.sub.is_some() { self.height() } else { 0.0 }) - self.height()) * self.s).round() }
     }
 
     /// The layers that move as it opens and closes.
@@ -1369,8 +1515,6 @@ impl Quick {
     fn layout_from(&mut self, old: Option<RECT>) -> bool {
         self.soft = crate::settings::soft_look();
         self.sliders = self.wanted_sliders();
-        let have = self.sliders.iter().filter(|s| matches!(s, Slider::Brightness(_))).count();
-        let may_come = self.displays().len().saturating_sub(have);
         unsafe {
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             if !GetMonitorInfoW(MonitorFromRect(&self.zone, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
@@ -1381,7 +1525,7 @@ impl Quick {
             let (width, height) = crate::dock::flyout_space(self.zone, self.dock_top, screen, dpi);
             let margin = (8.0 * dpi).round() as i32;
             let bottom = (self.dock_top.min(screen.bottom) - (10.0 * dpi).round() as i32).max(screen.top + 1);
-            let tall = self.height().max(self.hold);
+            let tall = self.height().max(self.hold).max(self.sub_height());
             self.s = panel_scale(dpi, width, height, self.width(), tall);
             let s = self.s;
             let (w, h) = ((self.width() * s).round().max(1.0) as i32, (tall * s).round().max(1.0) as i32);
@@ -1403,18 +1547,10 @@ impl Quick {
                 let left = if crate::lang::rtl() { screen.left } else { screen.right - w };
                 panel = RECT { left, top, right: left + w, bottom: top + h };
             }
-            let spare = (self.slider_h() * may_come as f32 * s).round() as i32;
-            // And room for the "Add" section to open in without moving the window.
-            let adding = (self.add_h() * (1.0 - self.add_open) * s).round() as i32;
-            // While editing, also room for rows that resizing adds: a window that moves mid-drag
-            // shows a frame out of place. (A carried control has a window of its own.)
-            let grow = if self.soft && self.editing { (soft::STEP * 4.0 * s) as i32 } else { 0 };
-            let room = if crate::dock::opens_down(self.zone, self.dock_top, screen) {
-                RECT { bottom: panel.bottom + spare + adding + grow, ..panel }
-            } else {
-                // (Below too: a held corner can be pulled past the panel.)
-                RECT { top: panel.top - spare - adding - grow, bottom: panel.bottom + grow, ..panel }
-            };
+            // The window is as tall as the screen for as long as it's open, and only what's in it
+            // moves: Windows moves a window at once but its picture a frame later, so a panel
+            // whose window grew with it showed for one frame far from its place.
+            let room = RECT { top: screen.top, bottom: screen.bottom, ..panel };
             // Reserve both ends before drawing. A short final window would cut off the first frame.
             let bounds = old.map_or(panel, |r| envelope(r, panel));
             let room = envelope(room, bounds);
@@ -1513,7 +1649,7 @@ impl Quick {
         let from = self.edit_t;
         self.finish_edit();
         self.edit_t = from;
-        if self.drag.take().is_some_and(|d| d.started) | self.resizing.take().is_some() {
+        if self.let_go() {
             self.keep();
         }
         self.clear_preview();
@@ -1563,13 +1699,8 @@ impl Quick {
             self.pull_pending.set(false);
             let size = held.win_size(self.preview);
             if self.preview != Some(size) {
-                let previous = self.preview.replace(size);
-                let fits = held.fits(self.grid_rows());
-                self.preview = previous;
-                if fits {
-                    self.move_tiles(|q| q.preview = Some(size));
-                    return;
-                }
+                self.move_tiles(|q| q.preview = Some(size));
+                return;
             }
             // Coverage changes even when the grid stays put.
             if self.move_anim.is_none() {
@@ -1579,6 +1710,7 @@ impl Quick {
         if self.edit_anim.is_some() {
             self.edit_step();
         }
+        let coming = self.step_sub();
         let gliding = self.move_anim.is_some();
         if let Some(since) = self.move_anim {
             if since.elapsed().as_secs_f32() * 1000.0 >= tile_ms() {
@@ -1599,14 +1731,17 @@ impl Quick {
         // (One more frame after the last movement, to draw it at rest.)
         let moving = self.moves_on.borrow().busy();
         if (moving || self.was_moving) && self.edit_anim.is_none() && self.move_anim.is_none() && !turning {
-            if self.soft {
+            let done = !gliding && moving && self.draw_moving();
+            if !done && self.soft {
                 self.draw();
-            } else if !gliding {
+            } else if !done && !gliding {
                 self.render();
             }
+        } else {
+            self.moved_in = None;
         }
         self.was_moving = moving;
-        if self.edit_anim.is_none() && self.move_anim.is_none() && !turning && !moving {
+        if self.edit_anim.is_none() && self.move_anim.is_none() && !turning && !moving && !coming {
             self.frames.stop();
         }
     }
@@ -1624,8 +1759,22 @@ impl Quick {
         if (to - self.knob.1).abs() < 0.01 || crate::motion::reduced() {
             self.knob.1 = to;
         }
-        self.draw();
+        if !self.draw_knob() {
+            self.draw();
+        }
         true
+    }
+
+    /// Draws only the slider whose knob is turning. False if something else may have changed as well.
+    fn draw_knob(&self) -> bool {
+        let still = self.sub.is_none() && self.drag.is_none() && self.resizing.is_none() && self.returning.is_none() && self.plate.is_none()
+            && self.edit_anim.is_none() && self.move_anim.is_none() && !self.moves_on.borrow().busy() && !self.was_moving && !self.glide.borrow().stale;
+        let Some(i) = self.knob.0.and_then(|sl| self.sliders.iter().position(|&x| x == sl)).filter(|_| still) else { return false };
+        let Ok(size) = self.surface.Size() else { return false };
+        let card = self.scaled(soft::card(i, self.sliders_y()));
+        let r = pixels_round(card, 4.0 * self.s, self.lift());
+        let part = RECT { left: r.left.max(0), top: r.top.max(0), right: r.right.min(size.Width as i32), bottom: r.bottom.min(size.Height as i32) };
+        part.left < part.right && part.top < part.bottom && self.paint_on(&self.surface, true, None, Some(part)).is_ok()
     }
 
     fn hold_knob(&mut self, sl: Slider) {
@@ -1682,10 +1831,10 @@ impl Quick {
         let (old_h, old_panel, old_scale) = (self.height(), self.stage.panel(), self.s);
         let old_sliders = self.sliders_y();
         self.finish_moves();
-        let was_held = self.resizing.is_some();
+        let was_held = self.kept_rows().is_some();
         change(self);
         crate::liquid::gliding(350);
-        let let_go = was_held && self.resizing.is_none();
+        let let_go = was_held && self.kept_rows().is_none();
         let previewing = !self.soft && self.resizing.is_some();
         if self.skip_glide() {
             self.dropped = None;
@@ -1714,12 +1863,14 @@ impl Quick {
         // Windows tiles ride on the plate. Loose glass needs the screen offset itself.
         let dy = if self.soft && let_go { old_panel.top as f32 - (panel.top as f32 + self.lift()) } else { 0.0 };
         let now = self.tile_rects();
+        let held = self.drag.is_some() || self.resizing.is_some() || self.dropped.is_some();
+        self.hops = soft::hops(&before, &now, dy, !self.soft && !held);
         self.moves = now
             .iter()
             .filter_map(|(tile, to, _)| {
                 let (_, from, _) = before.iter().find(|(b, _, _)| b == tile)?;
                 let from = D2D_RECT_F { top: from.top + dy, bottom: from.bottom + dy, ..*from };
-                (from != *to).then_some((*tile, from))
+                (from != *to && !self.hops.iter().any(|h| h.item == *tile)).then_some((*tile, from))
             })
             .collect();
         if let Some(dropped) = self.dropped.take() {
@@ -1729,6 +1880,7 @@ impl Quick {
             self.moves.push((dropped.0, D2D_RECT_F { top: r.top + dy, bottom: r.bottom + dy, ..r }));
         }
         self.add_from = Some(add_before + dy);
+        self.slid = dy;
         if self.soft {
             self.move_grows = dy != 0.0;
             if self.move_grows {
@@ -1737,10 +1889,11 @@ impl Quick {
             }
             self.low_from = old_sliders - self.sliders_y() + dy / self.s;
             self.stage.rest(&self.glass());
-            self.move_anim = Some(std::time::Instant::now());
         } else if !previewing {
             self.start_plate(old_panel, old_scale);
         }
+        // (Its first picture is the start of the way, not the end.)
+        self.move_anim = Some(std::time::Instant::now());
         self.frames.start(self.hwnd, WM_APP_FRAME);
         self.glide.borrow_mut().stale = true;
         self.render();
@@ -1752,11 +1905,13 @@ impl Quick {
     fn finish_moves(&mut self) {
         self.plate = None;
         self.moves.clear();
+        self.hops.clear();
         self.move_anim = None;
         self.settling = false;
         self.returning = None;
         self.hold = 0.0;
         self.low_from = 0.0;
+        self.slid = 0.0;
         self.add_from = None;
         if std::mem::take(&mut self.move_grows) {
             let _ = self.brush.SetVerticalAlignmentRatio(0.0);
@@ -1790,36 +1945,11 @@ impl Quick {
             return;
         }
         if self.soft {
-            let r = self.drag_rect(&d);
-            let c = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-            // (One change at a time: while controls are still gliding, what's under the held one
-            // isn't where it looks.)
-            if self.move_anim.is_some() {
-                self.place_held();
-                return;
+            if self.before.is_none() {
+                self.take_in_hand();
             }
-            let over = self.placed().into_iter().find(|x| {
-                let q = self.scaled(x.1);
-                c.0 >= q.left && c.0 < q.right && c.1 >= q.top && c.1 < q.bottom
-            }).map(|x| x.0).filter(|&x| x != d.item);
-            if let Some(d) = &mut self.drag {
-                d.over = over;
-            }
-            // Once for each control it's carried onto, so two don't keep changing places.
-            match over.filter(|&x| d.over != Some(x)) {
-                Some(other) => self.move_tiles(|q| {
-                    let mut order = q.order();
-                    if let (Some(from), Some(to)) = (order.iter().position(|&x| x == d.item), order.iter().position(|&x| x == other)) {
-                        let item = order.remove(from);
-                        order.insert(to, item);
-                        q.set_order(order);
-                        // Carried somewhere else, the order says where everything goes.
-                        q.arranged.places.clear();
-                        q.arranged.places = q.places();
-                    }
-                }),
-                None => self.place_held(),
-            }
+            self.aim();
+            self.place_held();
             return;
         }
         let Item::Tile(dragged) = d.item else { return };
@@ -1829,30 +1959,65 @@ impl Quick {
         if to != from {
             shown.remove(from);
             shown.insert(to, dragged);
-            self.move_tiles(|q| {
-                let mut order = shown.into_iter();
-                for i in 0..q.tiles.len() {
-                    if q.tile_available(q.tiles[i]) {
-                        q.tiles[i] = order.next().unwrap_or(q.tiles[i]);
-                    }
-                }
-            });
+            self.move_tiles(|q| q.reorder(shown));
         } else {
             self.draw();
         }
     }
 
+    /// (Soft look.) Finds the place the carried control is over, and has the others make room.
+    fn aim(&mut self) {
+        let (Some(d), Some(before)) = (self.drag.filter(|d| d.started), &self.before) else { return };
+        let Some(i) = before.items.iter().position(|x| x.0 == d.item) else { return };
+        let all: Vec<_> = before.items.iter().map(|x| x.1).collect();
+        let (home, size) = all[i];
+        let to = soft::aim(self.in_places(self.drag_rect(&d)), size, before.rows as usize, d.aim).unwrap_or(home);
+        if to == d.aim {
+            return;
+        }
+        if let Some(d) = &mut self.drag {
+            d.aim = to;
+        }
+        unsafe {
+            if soft::is_free(&all, i, (to, size)) {
+                let _ = KillTimer(self.hwnd, TIMER_AIM);
+                self.carry_over();
+            } else {
+                SetTimer(self.hwnd, TIMER_AIM, DWELL, None);
+            }
+        }
+    }
+
+    /// The others make room at the place the carried control is over.
+    fn carry_over(&mut self) {
+        let Some(d) = self.drag.filter(|d| d.started && self.before.is_some()) else { return };
+        let laid = self.relaid(d.item, |all, i| soft::make_room(all, i, (d.aim, all[i].1)));
+        self.move_tiles(|q| q.show_laid(&laid));
+    }
+
     /// The held tile is let go. Returns true if it was dragged (so it's not a click): it glides
     /// from where it was dropped into its place, and the new order is kept.
     fn drop_tile(&mut self) -> bool {
-        let Some(d) = self.drag.take() else { return false };
+        let Some(d) = self.drag else { return false };
         if !d.started {
+            self.drag = None;
             return false;
         }
-        let dropped = self.drag_rect(&d);
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_AIM);
+        }
+        self.dropped = Some((d.item, self.drag_rect(&d)));
+        if self.soft {
+            self.carry.set_down(tile_ms() as u32);
+        }
+        self.move_tiles(|q| {
+            q.drag = None;
+            q.returning = Some(d.item);
+            if q.before.is_some() {
+                q.move_now(d.item, d.aim);
+            }
+        });
         self.keep();
-        self.dropped = Some((d.item, dropped));
-        self.move_tiles(|q| q.returning = Some(d.item));
         true
     }
 
@@ -1875,17 +2040,13 @@ impl Quick {
         let now = self.place_of(held.item).1;
         let from = soft::cell((held.col, held.row), Size::Small);
         let size = soft::pulled(held.item, p, (from.left, from.top), held.col, now, soft::ROOM);
-        // (Only as far as they can without another row: nothing under the controls moves
-        // while the corner is held. What it grows over until then makes way under it.)
-        let fits = size != now && {
-            self.arranged.set(held.item, size);
-            let rows = self.soft_rows();
-            self.arranged.set(held.item, now);
-            held.fits(rows)
-        };
-        if fits {
-            // The others make room as it nears the next size.
-            self.move_tiles(|q| q.arranged.set(held.item, size));
+        if size != now {
+            // The others make room as it nears the next size, and come back as it leaves.
+            let laid = self.relaid(held.item, |all, i| soft::resize(all, i, size));
+            self.move_tiles(|q| {
+                q.arranged.set(held.item, size);
+                q.show_laid(&laid);
+            });
         } else if held.pull != pull {
             self.draw();
         }
@@ -1896,13 +2057,16 @@ impl Quick {
         let Some(held) = self.resizing else { return false };
         if !self.soft {
             self.dropped = Some((held.item, self.scaled(held.win_rect())));
+            let size = held.win_size(None);
+            let order = self.order_around(held, size);
             self.move_tiles(|q| {
                 q.resizing = None;
                 q.clear_preview();
+                q.reorder(order);
                 q.hover = None;
                 q.pressed = None;
                 q.returning = Some(held.item);
-                q.set_size(held.item, held.win_size(None));
+                q.set_size(held.item, size);
             });
             self.keep();
             return true;
@@ -1913,11 +2077,9 @@ impl Quick {
         // It glides to its size from where the corner was let go.
         self.dropped = self.tile_rects().into_iter().find(|x| Some(x.0) == self.resizing.map(|r| r.item)).map(|x| (x.0, self.pulled_rect(x.0, x.1)));
         self.move_tiles(|q| {
-            q.arranged.set(held.item, size);
-            let places = q.places();
             q.resizing = None;
             q.settling = true;
-            q.settle(places);
+            q.resize_now(held.item, size);
         });
         self.keep();
         true
@@ -1965,6 +2127,14 @@ impl Quick {
             return self.scaled(match hit {
                 Hit::Tile(i) => self.tiles.get(i).map_or_else(Default::default, |&t| self.place_of(Item::Tile(t)).0),
                 Hit::Grip(item) => soft::grip(self.place_of(item).0),
+                Hit::Open(item) => {
+                    let (r, size) = self.place_of(item);
+                    soft::opener(item, r, size)
+                }
+                Hit::More(sl) => {
+                    let c = soft::card(self.sliders.iter().position(|&x| x == sl).unwrap_or(0), self.sliders_y());
+                    D2D_RECT_F { bottom: c.top + 28.0, right: c.left + (c.right - c.left) * 0.6, ..c }
+                }
                 Hit::Spare(i) => soft::spare(i, self.spares_y() + ADD_H),
                 Hit::Icon(sl) => icon(bar(sl).0),
                 Hit::Track(sl) => track(bar(sl).0),
@@ -1982,6 +2152,8 @@ impl Quick {
         match hit {
             Hit::Tile(i) => self.tiles.get(i).map_or_else(Default::default, |&t| self.scaled(self.button(Item::Tile(t)).0)),
             Hit::Grip(item) => self.scaled(soft::grip(self.button(item).0)),
+            Hit::Open(item) => self.scaled(windows_grid::opener(item, self.button(item).0)),
+            Hit::More(_) => r(0.0, 0.0, 0.0, 0.0),
             Hit::Spare(i) => self.scaled(windows_grid::spare(i, self.spares_y() + ADD_H)),
             // (The signs end on the tiles' edges, not the buttons round them.)
             Hit::Edit => r(W - SIDE - 106.0, self.foot_y() + 6.0, 36.0, 36.0),
@@ -1998,7 +2170,11 @@ impl Quick {
 
     /// Whether a slider has the arrow for choosing the device (speakers or microphone).
     fn devices_for(&self, sl: Slider) -> bool {
-        self.opts.devices && matches!(sl, Slider::Volume | Slider::Mic)
+        // (The Windows look's brightness slider has an arrow to the screens' submenu.)
+        match sl {
+            Slider::Volume | Slider::Mic => self.opts.devices,
+            Slider::Brightness(_) => !self.soft,
+        }
     }
 
     /// Room kept at the right of every slider for the arrows, so the sliders all line up.
@@ -2011,7 +2187,7 @@ impl Quick {
         // third of a second), while tiles glide to new places, or while it closes: no clicking what's
         // hidden or moving (a click on a gliding tile could take away the one under it). "Edit"
         // and "Done" stay put, and can be pressed again at once.
-        if self.move_anim.is_some() || !self.open {
+        if self.move_anim.is_some() || !self.open || self.sub.is_some() {
             return None;
         }
         let inside = |r: D2D_RECT_F| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
@@ -2028,6 +2204,9 @@ impl Quick {
                 // (The corners first: they reach a little past their controls.)
                 all.extend(self.items().into_iter().map(|x| Hit::Grip(x.0)));
             }
+            if !self.editing {
+                all.extend(self.visible_tiles().map(|(_, t)| Hit::Open(Item::Tile(t))));
+            }
             all.extend(self.visible_tiles().map(|(i, _)| Hit::Tile(i)));
         } else {
             // Pack once per mouse message, not once per hit target.
@@ -2039,6 +2218,14 @@ impl Quick {
                     return self.hit_of(item);
                 }
             }
+        }
+        if !self.editing {
+            if !self.soft {
+                // (The arrows are on the tiles, so they come first.)
+                let arrows: Vec<Hit> = self.visible_tiles().map(|(_, t)| Hit::Open(Item::Tile(t))).collect();
+                all.splice(0..0, arrows);
+            }
+            all.extend(self.sliders.iter().filter(|_| self.soft).map(|&sl| Hit::More(sl)));
         }
         if self.editing {
             all.extend((0..if self.soft { self.spare_items().len() } else { self.spares().len() }).map(Hit::Spare));
@@ -2095,6 +2282,8 @@ impl Quick {
     }
 
     fn set(&mut self, sl: Slider, level: f32) {
+        let silent = |q: &Quick| (q.volume.map(|v| v.1), q.mic.map(|m| m.1));
+        let was = silent(self);
         match sl {
             Slider::Volume => {
                 crate::status::set_volume(level);
@@ -2110,7 +2299,11 @@ impl Quick {
                 self.mic = crate::audio::mic();
             }
         }
-        self.draw();
+        // (Pulled along, only its own card changes.)
+        let pulled = self.soft && self.sliding == Some(sl) && self.knob.0 == Some(sl) && self.knob.1 > 0.0;
+        if !(pulled && silent(self) == was && self.draw_knob()) {
+            self.draw();
+        }
     }
 
     /// Starts `key` moving, unless animations are off.
@@ -2184,6 +2377,35 @@ impl Quick {
         self.render();
     }
 
+    /// A frame while only symbols move: just where they are is drawn again. False if it has to
+    /// be all of it.
+    fn draw_moving(&mut self) -> bool {
+        let whole = self.sub.is_none() && self.drag.is_none() && self.resizing.is_none() && self.returning.is_none() && self.sliding.is_none() && self.plate.is_none();
+        let places: Option<Vec<D2D_RECT_F>> = self.moves_on.borrow().busy_ones().map(|key| self.place_of_key(key)).collect();
+        let now = places.filter(|p| whole && !p.is_empty()).map(|p| {
+            let (edge, lift) = (4.0 * self.s, self.lift());
+            p.into_iter().map(|r| pixels_round(r, edge, lift)).fold(RECT { left: i32::MAX, top: i32::MAX, right: 0, bottom: 0 }, |a, r| RECT { left: a.left.min(r.left), top: a.top.min(r.top), right: a.right.max(r.right), bottom: a.bottom.max(r.bottom) })
+        });
+        // (What has just stopped is still shown as it was on the way: drawn once more, at rest.
+        // The first frame is all drawn: a click changes more than its symbol.)
+        let before = std::mem::replace(&mut self.moved_in, now);
+        let (Some(a), Some(b)) = (now, before) else { return false };
+        let Ok(size) = self.surface.Size() else { return false };
+        let part = RECT { left: a.left.min(b.left).max(0), top: a.top.min(b.top).max(0), right: a.right.max(b.right).min(size.Width as i32), bottom: a.bottom.max(b.bottom).min(size.Height as i32) };
+        part.left < part.right && part.top < part.bottom && self.paint_on(&self.surface, true, None, Some(part)).is_ok()
+    }
+
+    /// Where what `key` moves is, with the button it's on (window pixels).
+    fn place_of_key(&self, key: Key) -> Option<D2D_RECT_F> {
+        let of = |item: Item| self.tile_rects().into_iter().find(|x| x.0 == item).map(|x| x.1);
+        match key {
+            Key::Item(item) => of(item),
+            Key::Media(_) => of(Item::Playing),
+            Key::Level(sl) => Some(self.rect(Hit::Icon(sl))),
+            Key::Hit(hit) => Some(self.rect(hit)),
+        }
+    }
+
     /// Shows it as it is now. While the soft look's controls glide, only where they are has
     /// changed (and the size of one being resized), so the rest of the pictures are kept.
     fn render(&self) {
@@ -2208,7 +2430,7 @@ impl Quick {
         if !self.soft {
             self.held_at.set(None);
         }
-        self.paint_on(&self.surface, controls, None)
+        self.paint_on(&self.surface, controls, None, None)
     }
 
     /// The Windows looks' carried tile, on its own surface in its own window: whole wherever
@@ -2229,12 +2451,13 @@ impl Quick {
             };
             self.held_surface.Resize(size)?;
         }
-        self.paint_on(&self.held_surface, true, Some((hit, tile, r)))?;
+        self.paint_on(&self.held_surface, true, Some((hit, tile, r)), None)?;
         self.show_win_held(r, (w, h));
         Ok(())
     }
 
-    fn paint_on(&self, surface: &CompositionDrawingSurface, controls: bool, only: Option<(Hit, Tile, D2D_RECT_F)>) -> Result<()> {
+    /// Draws it on `surface` (`part`: only there, the rest stays as it was).
+    fn paint_on(&self, surface: &CompositionDrawingSurface, controls: bool, only: Option<(Hit, Tile, D2D_RECT_F)>, part: Option<RECT>) -> Result<()> {
         let s = self.s;
         let (dark, accent) = crate::settings::popup_theme();
         // How round the tiles and buttons are.
@@ -2245,8 +2468,13 @@ impl Quick {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             let mut off = POINT::default();
-            let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
+            let (ctx, drawing) = crate::gfx::begin_draw_part(&interop, part.as_ref(), &mut off, crate::lang::rtl())?;
             ctx.SetDpi(96.0, 96.0);
+            if let Some(p) = part {
+                off = POINT { x: off.x - p.left, y: off.y - p.top };
+                ctx.SetTransform(&Matrix3x2::translation(off.x as f32, off.y as f32));
+                ctx.PushAxisAlignedClip(&D2D_RECT_F { left: p.left as f32, top: p.top as f32, right: p.right as f32, bottom: p.bottom as f32 }, D2D1_ANTIALIAS_MODE_ALIASED);
+            }
             // (One tile by itself: from its own corner, a margin round it.)
             let shift = only.map_or((0.0, 0.0), |(_, _, r)| {
                 let edge = (12.0 * s).ceil();
@@ -2254,7 +2482,7 @@ impl Quick {
             });
             ctx.SetTransform(&Matrix3x2::translation(off.x as f32 - shift.0, off.y as f32 - shift.1));
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
-            let result = (|| -> Result<()> {
+            let mut main = || -> Result<()> {
                 let brush = |a: f32| ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r: ink.0, g: ink.1, b: ink.2, a }, None);
                 let accent_b = ctx.CreateSolidColorBrush(&accent, None)?;
                 let on_accent = ctx.CreateSolidColorBrush(&if dark { D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } } else { D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }, None)?;
@@ -2317,9 +2545,6 @@ impl Quick {
                     done
                 };
 
-                if self.soft {
-                    return self.paint_soft(&ctx, et, &in_add, controls);
-                }
                 // Draws a symbol in `r` as it is at this moment after a click.
                 let posed = |key: Key, r: D2D_RECT_F, draw: &mut dyn FnMut() -> Result<()>| -> Result<()> {
                     let pose = self.moves_on.borrow().pose(key);
@@ -2341,7 +2566,7 @@ impl Quick {
                     let spares = self.spares();
                     cells.extend(spares.iter().enumerate().map(|(i, &t)| (Hit::Spare(i), t)));
                     let ay = self.add_y();
-                    let shows = uncovered(held, None, D2D_RECT_F { left: SIDE * s, top: ay, right: (SIDE + 130.0) * s, bottom: ay + ADD_H * s });
+                    let shows = uncovered(held, None, D2D_RECT_F { left: SIDE * s, top: ay, right: (SIDE + 130.0) * s, bottom: ay + ADD_H * s }).min(self.above_sliders(ay + ADD_H * s));
                     in_add(&mut || faded(shows, &mut || {
                         ctx.FillRectangle(&D2D_RECT_F { left: SIDE * s, top: ay + 4.0 * s, right: (W - SIDE) * s, bottom: ay + 4.0 * s + 1.0 }, &brush(0.1)?);
                         let title = if spares.is_empty() { crate::lang::t("All tiles are shown") } else { crate::lang::t("Add") };
@@ -2353,7 +2578,6 @@ impl Quick {
                 let dragged = self.drag.filter(|d| d.started);
                 cells.sort_by_key(|(_, t)| dragged.is_some_and(|d| d.item == Item::Tile(*t)));
                 for (hit, tile) in cells {
-                    let spare = matches!(hit, Hit::Spare(_));
                     let lifted = dragged.filter(|d| d.item == Item::Tile(tile));
                     let pulling = self.resizing.filter(|h| h.item == Item::Tile(tile));
                     let r = match (only, pulling, lifted) {
@@ -2366,6 +2590,12 @@ impl Quick {
                         }
                         _ => rects.iter().find(|x| x.0 == Item::Tile(tile)).map_or_else(|| self.rect(hit), |x| x.1),
                     };
+                    let hop = self.hops.iter().find(|h| h.item == Item::Tile(tile)).filter(|_| only.is_none());
+                    let soft::Cell { hit, r, scale, alpha, .. } = match hop {
+                        Some(hop) => hop.cell(self.hopped(), hit, r, false),
+                        None => soft::Cell { hit, item: Item::Tile(tile), r, scale: 1.0, alpha: 1.0 },
+                    };
+                    let spare = matches!(hit, Hit::Spare(_));
                     // What's carried (or on its way home) is drawn in its own window.
                     let carried = self.returning == Some(Item::Tile(tile)) || lifted.is_some() || pulling.is_some();
                     if carried && only.is_none() {
@@ -2382,9 +2612,13 @@ impl Quick {
                         let base = if dark { D2D1_COLOR_F { r: 0.17, g: 0.17, b: 0.18, a: 0.97 } } else { D2D1_COLOR_F { r: 0.95, g: 0.95, b: 0.96, a: 0.97 } };
                         ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: card, radiusX: tile_r + 1.0 * s, radiusY: tile_r + 1.0 * s }, &ctx.CreateSolidColorBrush(&base, None)?);
                     }
-                    let shows = uncovered(held, Some(Item::Tile(tile)), r);
+                    // (And one pushed down goes before it's over the sliders.)
+                    let room = if self.resizing.is_some() || self.returning.is_some() { self.above_sliders(r.bottom + LABEL_H * s) } else { 1.0 };
+                    let shows = uncovered(held, Some(Item::Tile(tile)), r).min(if only.is_some() { 1.0 } else { room });
+                    // (With its badge, and its name under it.)
+                    let reach = D2D_RECT_F { left: r.left - 24.0 * s, top: r.top - 14.0 * s, right: r.right + 24.0 * s, bottom: r.bottom + (LABEL_H + 6.0) * s };
                     let shown = |draw: &mut dyn FnMut() -> Result<()>| {
-                        faded(shows, &mut || if spare { in_add(draw) } else { draw() })
+                        soft::sized(&ctx, r, scale, || crate::gfx::faded_in(&ctx, shows * alpha, &reach, || if spare { in_add(draw) } else { draw() }))
                     };
                     shown(&mut || {
                     let power_mode = if tile == Tile::PowerMode { self.power_mode.map(|p| p.mode) } else { None };
@@ -2426,7 +2660,7 @@ impl Quick {
                     let hovered = self.hover == Some(hit);
                     if lit < 1.0 {
                         ctx.FillRoundedRectangle(&rr, &brush(if hovered && lit == 0.0 { 0.12 } else { 0.06 })?);
-                        let edge = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 }, ..rr };
+                        let edge = crate::gfx::ring(rr.rect, rr.radiusX, 1.0);
                         ctx.DrawRoundedRectangle(&edge, &brush(0.08)?, 1.0, None);
                     }
                     if lit > 0.0 {
@@ -2489,8 +2723,21 @@ impl Quick {
                             ctx.DrawLine(point(4.0, length), point(length, 4.0), &pen, if hot { 2.5 * s } else { 1.6 * s }, None);
                         }
                     }
+                    // A wide switch has a strip at its end that opens its submenu.
+                    let strip = if spare || self.editing || et > 0.0 || only.is_some() || !sub::switches(Item::Tile(tile)) || r.right - r.left < 80.0 * s { 0.0 } else { 28.0 * s };
+                    if strip > 0.0 {
+                        let o = D2D_RECT_F { left: r.right - strip, ..r };
+                        if self.hover == Some(Hit::Open(Item::Tile(tile))) {
+                            ctx.PushAxisAlignedClip(&o, D2D1_ANTIALIAS_MODE_ALIASED);
+                            ctx.FillRoundedRectangle(&rr, &brush(0.1)?);
+                            ctx.PopAxisAlignedClip();
+                        }
+                        ctx.FillRectangle(&D2D_RECT_F { left: o.left, top: o.top + 8.0 * s, right: o.left + 1.0, bottom: o.bottom - 8.0 * s }, &brush(if on { 0.3 } else { 0.15 })?);
+                        text(crate::lang::more(), o, 10.0, DWRITE_TEXT_ALIGNMENT_CENTER, &gb, icons)?;
+                    }
                     if let Some((name, detail, _)) = words {
                         let align = DWRITE_TEXT_ALIGNMENT_CENTER;
+                        let inside = |b: D2D_RECT_F| D2D_RECT_F { right: b.right.min(r.right - strip), ..b };
                         let line = |value: &str, bounds: D2D_RECT_F, size| {
                             ctx.PushAxisAlignedClip(&bounds, D2D1_ANTIALIAS_MODE_ALIASED);
                             let result = text(value, bounds, size, align, &gb, ui);
@@ -2498,10 +2745,10 @@ impl Quick {
                             result
                         };
                         if let Some(bounds) = face.name {
-                            line(&name, bounds, 12.0 + 2.0 * face.across.max(face.tall))?;
+                            line(&name, inside(bounds), 12.0 + 2.0 * face.across.max(face.tall))?;
                         }
                         if let Some(bounds) = face.detail {
-                            line(&detail, bounds, 12.0)?;
+                            line(&detail, inside(bounds), 12.0)?;
                         }
                         return Ok(());
                     }
@@ -2632,13 +2879,35 @@ impl Quick {
                 }
                 posed(Key::Hit(Hit::Power), pr, &mut || text("\u{E7E8}", pr, 16.0, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.9)?.cast()?, icons))?;
                 Ok(())
-            })();
+            };
+            let coming = self.sub.as_ref().filter(|_| only.is_none());
+            let result = match coming {
+                None if !self.soft => main(),
+                None => {
+                    let mut m = Matrix3x2::identity();
+                    ctx.GetTransform(&mut m);
+                    let et = self.edit_t.clamp(0.0, 1.0);
+                    // ("Add a Control" comes in once the sliders have made room.)
+                    let done = self.paint_soft(&ctx, et, ((et - 0.25) / 0.75).clamp(0.0, 1.0), controls, part);
+                    ctx.SetTransform(&m);
+                    done
+                }
+                Some(sub) => self.paint_coming(&ctx, sub, controls, &mut main),
+            };
+            if part.is_some() {
+                ctx.PopAxisAlignedClip();
+            }
             drawing.end()?;
             result
         }
     }
 
     fn on_move(&mut self, x: f32, y: f32) {
+        if self.sub.is_some() {
+            self.track_leave();
+            self.sub_move(x, y);
+            return;
+        }
         if let Some(sl) = self.sliding {
             let v = self.level_at(sl, x);
             self.set(sl, v);
@@ -2652,19 +2921,23 @@ impl Quick {
             self.resize_to(x, y);
             return;
         }
-        if !self.tracking {
-            self.tracking = true;
-            let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
-            unsafe {
-                let _ = TrackMouseEvent(&mut tme);
-            }
-        }
+        self.track_leave();
         let h = self.hit(x, y);
         if h != self.hover {
             self.hover = h;
             // Moved off what it was held down on.
             self.pressed = self.pressed.filter(|&p| h == Some(p));
             self.draw();
+        }
+    }
+
+    fn track_leave(&mut self) {
+        if !self.tracking {
+            self.tracking = true;
+            let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
+            unsafe {
+                let _ = TrackMouseEvent(&mut tme);
+            }
         }
     }
 
@@ -2675,6 +2948,14 @@ impl Quick {
 
     fn on_down(&mut self, x: f32, y: f32) {
         self.ignore_release = false;
+        if self.sub.is_some() {
+            if self.sub_down(x, y) {
+                unsafe {
+                    let _ = SetCapture(self.hwnd);
+                }
+            }
+            return;
+        }
         let hit = self.hit(x, y);
         self.pressed = hit.filter(|h| !matches!(h, Hit::Track(_)));
         if self.soft && self.pressed.is_some() {
@@ -2707,6 +2988,9 @@ impl Quick {
                     self.pull_pending.set(false);
                     windows_grid::position(r)
                 };
+                if self.soft {
+                    self.take_in_hand();
+                }
                 self.resizing = Some(Resize { item, col, row, grab, at, pull: (0.0, 0.0), start: r, rows });
                 unsafe {
                     let _ = SetCapture(self.hwnd);
@@ -2716,7 +3000,7 @@ impl Quick {
             Some(h @ (Hit::Tile(_) | Hit::Playing)) if self.editing => {
                 let Some(item) = self.item_of(h) else { return };
                 let r = self.rect(h);
-                self.drag = Some(Drag { item, over: None, down: (x, y), grab: (x - r.left, y - r.top), at: (x, y), started: false });
+                self.drag = Some(Drag { item, aim: self.places().iter().find(|x| x.0 == item).map_or((0, 0), |x| (x.1, x.2)), down: (x, y), grab: (x - r.left, y - r.top), at: (x, y), started: false });
                 unsafe {
                     let _ = SetCapture(self.hwnd);
                 }
@@ -2730,8 +3014,50 @@ impl Quick {
         if !self.soft && self.resizing.is_some() {
             return None;
         }
+        if self.open_sub().is_some() {
+            if !right {
+                match self.sub_hit(x, y) {
+                    Some(at) => {
+                        self.chosen = self.choose_sub(at);
+                        return self.chosen.is_some().then_some(CHOSEN);
+                    }
+                    None if !self.on_sub_card(x, y) => self.hide_sub(),
+                    None => {}
+                }
+            }
+            return None;
+        }
         let l = live();
         let hit = self.hit(x, y)?;
+        // What opens a submenu: a control's name or arrow, a right-click, or a click on one
+        // that only has a list to show.
+        if !self.editing {
+            let opens = match hit {
+                Hit::Open(item) => Some((item, Hit::Tile(0))),
+                Hit::Tile(i) => self.tiles.get(i).copied().filter(|&t| right || matches!(t, Tile::PowerMode | Tile::Project | Tile::Cast | Tile::NightLight)).map(|t| (Item::Tile(t), hit)),
+                Hit::Playing => Some((Item::Playing, hit)),
+                _ => None,
+            };
+            if let Some((item, mut from)) = opens {
+                if matches!(hit, Hit::Open(_)) {
+                    from = self.hit_of(item)?;
+                }
+                if let Some(page) = sub::page_of(item) {
+                    self.show_sub(page, from);
+                    return None;
+                }
+            }
+            let page = match hit {
+                Hit::Devices(Slider::Brightness(_)) | Hit::Icon(Slider::Brightness(_)) | Hit::More(Slider::Brightness(_)) => Some(sub::Page::Display),
+                Hit::Devices(_) | Hit::More(_) => Some(sub::Page::Sound),
+                _ => None,
+            };
+            if let Some(page) = page {
+                self.clicked(hit);
+                self.show_sub(page, hit);
+                return None;
+            }
+        }
         if !right && !self.editing {
             self.clicked(hit);
         }
@@ -2798,7 +3124,6 @@ impl Quick {
                     None => return Some(Tile::Hdr.page()),
                 },
                 Tile::DarkMode => crate::tiles::set_dark_mode(!crate::tiles::dark_mode()),
-                Tile::PowerMode => return Some(POWER_MODE),
                 other => return Some(other.page()),
             },
             Hit::Icon(Slider::Volume) => {
@@ -2811,9 +3136,6 @@ impl Quick {
                 crate::audio::set_mic_mute(!muted);
                 self.mic = crate::audio::mic();
             }
-            Hit::Icon(Slider::Brightness(_)) => return Some("ms-settings:display"),
-            Hit::Devices(Slider::Mic) => return Some(MICS),
-            Hit::Devices(_) => return Some(SPEAKERS),
             Hit::Battery => return Some("ms-settings:batterysaver"),
             Hit::Recent => return Some(if self.recent.as_ref().is_some_and(|r| r.camera) { "ms-settings:privacy-webcam" } else { "ms-settings:privacy-microphone" }),
             Hit::Settings => return Some("ms-settings:"),
@@ -2824,11 +3146,7 @@ impl Quick {
                     crate::media::press(n, [Button::Previous, Button::PlayPause, Button::Next][i.min(2)]);
                 }
             }
-            Hit::Playing => {
-                if let Some(n) = &self.now {
-                    crate::media::open_player(n);
-                }
-            }
+            Hit::Playing | Hit::Devices(_) | Hit::Icon(Slider::Brightness(_)) | Hit::Open(_) | Hit::More(_) => {}
             Hit::Track(_) => {}
         }
         self.draw();
@@ -2839,6 +3157,10 @@ impl Quick {
         // Not while the panel changes size for choosing tiles: what's under the mouse isn't
         // known then, and a guess could change the wrong level. Nor while it closes.
         if self.edit_anim.is_some() || !self.open {
+            return;
+        }
+        if self.sub.is_some() {
+            self.sub_wheel(x, y, up);
             return;
         }
         let sl = match self.hit(x, y) {
@@ -2853,7 +3175,8 @@ impl Quick {
 
 /// What a click on the power button hands back (not a Windows page).
 const POWER: &str = "harbor:power";
-const POWER_MODE: &str = "harbor:power-mode";
+/// Something chosen in a submenu (see `Quick::chosen`).
+const CHOSEN: &str = "harbor:chosen";
 /// A right-click while editing: the control's sizes.
 const SIZES: &str = "harbor:sizes";
 
@@ -2933,6 +3256,35 @@ mod tile_tests {
         let _ = unsafe { DestroyWindow(panel.hwnd) };
     }
 
+    #[test]
+    #[ignore = "requires a Windows desktop compositor"]
+    fn the_window_stays_where_it_is_while_the_panel_grows_and_shrinks() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let engine = Engine::new().unwrap();
+        let mut panel = create(&engine).unwrap();
+        place_test_panel(&mut panel, 900);
+        panel.tiles = vec![Tile::Wifi, Tile::Mute];
+        panel.layout();
+        let window = |p: &Quick| {
+            let mut r = RECT::default();
+            unsafe { GetWindowRect(p.hwnd, &mut r) }.unwrap();
+            (r.left, r.top, r.right, r.bottom)
+        };
+        let at = window(&panel);
+        for _ in 0..2 {
+            panel.toggle_editing();
+            panel.relayout();
+            assert_eq!(window(&panel), at);
+        }
+        // More rows of controls make it taller, fewer shorter.
+        let tall = panel.stage.panel();
+        panel.tiles = vec![Tile::Wifi, Tile::Mute, Tile::PowerMode, Tile::Wifi, Tile::Mute, Tile::PowerMode, Tile::Wifi, Tile::Mute, Tile::PowerMode];
+        panel.relayout();
+        assert!(panel.stage.panel().top < tall.top);
+        assert_eq!(window(&panel), at);
+        let _ = unsafe { DestroyWindow(panel.hwnd) };
+    }
+
     fn place_test_panel(panel: &mut Quick, height: i32) -> RECT {
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         let monitor = unsafe { MonitorFromRect(&RECT::default(), MONITOR_DEFAULTTONEAREST) };
@@ -2948,7 +3300,7 @@ mod tile_tests {
 
     #[test]
     #[ignore = "requires a Windows desktop compositor"]
-    fn the_power_mode_tile_draws_and_opens_its_picker() {
+    fn the_power_mode_tile_draws_and_opens_its_submenu() {
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let engine = Engine::new().unwrap();
         let mut panel = create(&engine).unwrap();
@@ -2961,8 +3313,13 @@ mod tile_tests {
         }
         let r = panel.rect(Hit::Tile(1));
         let (x, y) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-        assert_eq!(panel.on_click(x, y, false), Some(POWER_MODE));
-        assert_eq!(panel.on_click(x, y, true), Some(Tile::PowerMode.page()));
+        for right in [false, true] {
+            assert_eq!(panel.on_click(x, y, right), None);
+            assert!(panel.open_sub().is_some_and(|s| s.page == sub::Page::Power));
+            panel.paint(true).unwrap();
+            panel.sub = None;
+            panel.layout();
+        }
         assert!(!panel.spares().contains(&Tile::PowerMode));
         panel.tiles.remove(1);
         assert!(panel.spares().contains(&Tile::PowerMode));
@@ -2994,61 +3351,6 @@ mod tile_tests {
 /// A thing to pick in one of the soft look's menus: a round symbol and its name.
 fn choice(id: usize, symbol: Symbol, name: &str, on: bool) -> crate::menu::Entry {
     crate::menu::Entry::Card { id: Some(id), card: crate::cards::Card::Choice { symbol, title: crate::menu::title_case(name), on } }
-}
-
-fn power_mode_menu() {
-    use crate::menu::Entry;
-    use crate::power::Mode;
-    let Some(current) = ConfiguredMode::read() else {
-        close();
-        crate::tiles::open_page(Tile::PowerMode.page());
-        return;
-    };
-    let Some((engine, hwnd, button, panel)) = with(|c| {
-        let i = c.tiles.iter().position(|&tile| tile == Tile::PowerMode)?;
-        let r = c.rect(Hit::Tile(i));
-        let p = c.stage.panel();
-        let button = RECT { left: p.left + r.left as i32, top: p.top + r.top as i32, right: p.left + r.right as i32, bottom: p.top + r.bottom as i32 };
-        Some((c.gfx.engine(), c.hwnd, button, p))
-    }).flatten() else { return };
-    if crate::menu::just_closed_by_press_in(button) {
-        return;
-    }
-    with(|c| {
-        c.menu_up = true;
-        c.hover = None;
-        c.power_mode = Some(current);
-        c.draw();
-    });
-    let mut entries = vec![Entry::Label(crate::lang::tf("Power mode · {}", &[&(current.supply.label())]))];
-    entries.extend(Mode::ALL.iter().enumerate().map(|(i, &mode)| Entry::tick(i + 1, mode.label(), mode == current.mode)));
-    if crate::settings::soft_look() {
-        entries = vec![Entry::Header(crate::lang::t("Power Mode").into()), Entry::Label(current.supply.label().into())];
-        entries.extend(Mode::ALL.iter().enumerate().map(|(i, &mode)| choice(i + 1, mode.symbol(), mode.label(), mode == current.mode)));
-    }
-    let picked = crate::menu::drop_down(&engine, hwnd, entries, button, 220.0);
-    if let Some(mode) = picked.and_then(|id| id.checked_sub(1)).and_then(|i| Mode::ALL.get(i).copied())
-        && mode != current.mode {
-        let applied = current.supply.set_mode(mode);
-        diagnostics::record_operation(Operation::PowerMode, Outcome::result(applied));
-        if !applied {
-            unsafe {
-                MessageBoxW(hwnd, &windows::core::HSTRING::from(crate::lang::t("Windows didn't apply that power mode. Check System > Power & battery.")), w!("Not Another Dock"), MB_OK | MB_ICONWARNING);
-            }
-        }
-    }
-    with(|c| {
-        c.menu_up = false;
-        c.power_mode = ConfiguredMode::read();
-        c.draw();
-    });
-    let outside = crate::menu::last_press_outside().is_some_and(|p| p.x < panel.left || p.x >= panel.right || p.y < panel.top || p.y >= panel.bottom);
-    if picked.is_none() && outside {
-        close();
-    } else {
-        unsafe { let _ = SetForegroundWindow(hwnd); }
-        crate::menu::raise_all();
-    }
 }
 
 /// The sizes a control can be, the one it has ticked, and a way to take it away.
@@ -3088,10 +3390,6 @@ fn size_menu() {
                 if let Some(s) = i.checked_sub(1).and_then(|i| item.sizes().get(i).copied()) {
                     c.move_tiles(|q| {
                         q.set_size(item, s);
-                        if q.soft {
-                            let places = q.places();
-                            q.settle(places);
-                        }
                         q.keep();
                     });
                 }
@@ -3162,85 +3460,77 @@ fn power_menu() {
     }
 }
 
-/// The speakers (or microphones, `mic`) to choose from, the one in use ticked, like Windows'
-/// own sound menu; and a way to the sound settings.
-fn device_menu(mic: bool) {
-    use crate::menu::Entry;
-    let sl = if mic { Slider::Mic } else { Slider::Volume };
-    let Some((engine, hwnd, button, panel, s)) = with(|c| {
+/// What was chosen in a submenu and needs more than the panel itself.
+fn follow_up() {
+    match with(|c| c.chosen.take()).flatten() {
+        Some(sub::Chosen::Page(uri)) => {
+            close();
+            crate::tiles::open_page(uri);
+        }
+        Some(sub::Chosen::Mode(i)) => {
+            if with(|c| {
+                let applied = c.choose_mode(i);
+                c.refresh_sub();
+                applied
+            }) == Some(false) {
+                let hwnd = with(|c| {
+                    c.menu_up = true;
+                    c.hwnd
+                });
+                if let Some(hwnd) = hwnd {
+                    unsafe {
+                        MessageBoxW(hwnd, &windows::core::HSTRING::from(crate::lang::t("Windows didn't apply that power mode. Check System > Power & battery.")), w!("Not Another Dock"), MB_OK | MB_ICONWARNING);
+                    }
+                }
+                with(|c| c.menu_up = false);
+            }
+        }
+        Some(sub::Chosen::Password(net)) => ask_password(net),
+        None => {}
+    }
+}
+
+/// Asks for a network's password in a small menu over the panel, then joins it.
+fn ask_password(net: sources::Net) {
+    use crate::menu::{Entry, Event, Place, Reply};
+    const BOX: usize = 1;
+    let Some((engine, hwnd, panel)) = with(|c| {
         c.menu_up = true;
-        c.hover = None;
-        c.draw();
-        let r = c.rect(Hit::Devices(sl));
-        let p = c.stage.panel();
-        let button = RECT { left: p.left + r.left as i32, top: p.top + r.top as i32, right: p.left + r.right as i32, bottom: p.top + r.bottom as i32 };
-        (c.gfx.engine(), c.hwnd, button, p, c.s)
+        (c.gfx.engine(), c.hwnd, c.stage.panel())
     }) else {
         return;
     };
-    // The press that just closed this menu (on its own arrow) doesn't open it again: the
-    // arrow opens and closes it, and two menus never overlap mid-animation.
-    if LAST_DEVICE_MENU.with(|l| l.get()) == Some(mic) && crate::menu::just_closed_by_press_in(button) {
-        with(|c| {
-            c.menu_up = false;
-            c.draw();
-        });
-        return;
-    }
-    let list = crate::audio::devices(mic);
-    let now = crate::audio::current(mic);
-    const SETTINGS: usize = 9999;
-    let mut entries = vec![Entry::Label(if mic { crate::lang::t("Microphone") } else { crate::lang::t("Sound output") }.to_string())];
-    if list.is_empty() {
-        entries.push(Entry::item(0, if mic { crate::lang::t("No microphone found") } else { crate::lang::t("No speakers found") }, None).enabled(false));
-    }
-    for (i, d) in list.iter().enumerate() {
-        entries.push(Entry::tick(i + 1, &d.name, now.as_deref() == Some(d.id.as_str())));
-    }
-    entries.push(Entry::Separator);
-    entries.push(Entry::item(SETTINGS, crate::lang::t("Sound settings"), Some('\u{E713}')));
-    if crate::settings::soft_look() { entries = crate::menu::titled(entries, |id| id == SETTINGS); }
-    crate::menu::grow_from(button);
-    LAST_DEVICE_MENU.with(|l| l.set(Some(mic)));
-    let picked = crate::menu::run(&engine, hwnd, entries, (button.left + button.right) / 2, button.top + (4.0 * s) as i32);
+    let entries = vec![
+        Entry::Label(net.name.clone()),
+        Entry::secret(BOX, "", crate::lang::t("Password"), Some('\u{E72E}')),
+        Entry::Label(crate::lang::t("Press Enter to join").to_string()),
+    ];
+    let mut typed = String::new();
+    let anchor = RECT { left: panel.left, right: panel.right, top: panel.top, bottom: panel.bottom };
+    crate::menu::run_with(&engine, hwnd, entries, Place::Dropdown { anchor, min_w: 240.0 }, &mut |event| {
+        // (Enter in the box: it closes, and joins.)
+        if matches!(event, Event::Toggled(BOX)) {
+            typed = crate::menu::take_typed().unwrap_or_default();
+        }
+        Reply::Pass
+    });
     with(|c| c.menu_up = false);
-    match picked {
-        Some(SETTINGS) => {
-            close();
-            crate::tiles::open_page("ms-settings:sound");
-            return;
-        }
-        Some(i) if i >= 1 => {
-            if let Some(d) = list.get(i - 1) {
-                crate::audio::choose(&d.id);
-            }
-            with(|c| {
-                c.volume = crate::status::volume();
-                c.mic = crate::audio::mic();
-                c.draw();
-            });
-        }
-        _ => {}
+    if !typed.is_empty() {
+        sources::join(net, Some(typed));
+        with(|c| c.refresh_sub());
     }
-    // Dismissed by a click away from Quick Settings: it goes too; otherwise it's back in front.
-    let inside = |p: POINT| p.x >= panel.left && p.x < panel.right && p.y >= panel.top && p.y < panel.bottom;
-    match crate::menu::last_press_outside() {
-        Some(p) if picked.is_none() && !inside(p) => close(),
-        _ => unsafe {
-            let _ = SetForegroundWindow(hwnd);
-            crate::menu::raise_all();
-        },
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
     }
+    crate::menu::raise_all();
 }
 
 /// A click (or Enter): does it, and opens what it asks for.
 fn click(x: f32, y: f32, right: bool) {
     match with(|c| c.on_click(x, y, right)) {
         Some(Some(POWER)) => power_menu(),
-        Some(Some(POWER_MODE)) => power_mode_menu(),
+        Some(Some(CHOSEN)) => follow_up(),
         Some(Some(SIZES)) => size_menu(),
-        Some(Some(SPEAKERS)) => device_menu(false),
-        Some(Some(MICS)) => device_menu(true),
         Some(Some(uri)) => {
             close();
             crate::tiles::open_page(uri);
@@ -3275,6 +3565,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 with(|c| {
                     c.tracking = false;
                     c.pressed = None;
+                    if c.sub.as_ref().is_some_and(|s| s.drag.is_none() && s.hover.is_some()) {
+                        if let Some(s) = &mut c.sub {
+                            s.hover = None;
+                        }
+                        c.draw();
+                    }
                     if c.sliding.is_none() && (c.soft || c.resizing.is_none()) {
                         c.hover = None;
                         c.draw();
@@ -3290,7 +3586,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let off = with(|c| {
                     let (x, y) = c.stage.xy(lp);
                     c.on_down(x, y);
-                    c.soft && c.resizing.is_none() && c.edit_anim.is_none() && c.move_anim.is_none() && c.hit(x, y).is_none() && !c.shards.borrow().hold(x, y)
+                    c.soft && c.sub.is_none() && c.resizing.is_none() && c.edit_anim.is_none() && c.move_anim.is_none() && c.hit(x, y).is_none() && !c.shards.borrow().hold(x, y)
                 });
                 // Between the pieces of glass there's only the desktop.
                 if off == Some(true) {
@@ -3308,6 +3604,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     }
                 });
                 let (x, y) = with(|c| c.stage.xy(lp)).unwrap_or_default();
+                if with(|c| c.sub_let_go()) == Some(true) {
+                    let _ = ReleaseCapture();
+                    return LRESULT(0);
+                }
                 let was_sliding = with(|c| c.sliding.take().map(|sl| c.hold_knob(sl)).is_some()).unwrap_or(false);
                 if was_sliding {
                     let _ = ReleaseCapture();
@@ -3359,6 +3659,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         c.reshape();
                     }
                     c.draw();
+                    c.refresh_sub();
                 });
                 LRESULT(0)
             }
@@ -3408,7 +3709,24 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                             c.draw();
                         }
                     }
+                    if c.sub.as_ref().is_some_and(|s| s.drag.is_none()) {
+                        c.refresh_sub();
+                    }
                 });
+                LRESULT(0)
+            }
+            WM_TIMER if wp.0 == TIMER_CARRY => {
+                let _ = KillTimer(hwnd, TIMER_CARRY);
+                with(|c| {
+                    if c.held_drawn.borrow().is_none() {
+                        c.carry.hide();
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_TIMER if wp.0 == TIMER_AIM => {
+                let _ = KillTimer(hwnd, TIMER_AIM);
+                with(|c| c.carry_over());
                 LRESULT(0)
             }
             WM_TIMER if wp.0 == TIMER_EDIT => {
@@ -3420,7 +3738,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_TIMER if wp.0 == crate::morph::TIMER_SETTLE => {
-                with(|c| c.stage.settle(hwnd));
+                with(|c| {
+                    c.stage.settle(hwnd);
+                    c.ready_to_edit();
+                });
                 LRESULT(0)
             }
             WM_NCHITTEST => match with(|c| c.stage.hit_test(lp)) {
@@ -3437,6 +3758,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_CAPTURECHANGED => {
                 with(|c| {
                     c.sliding = None;
+                    c.sub_let_go();
                     // Something else took the mouse mid-drag: the tile is dropped where it is.
                     c.drop_tile();
                     if c.end_resize() && !c.soft {
@@ -3460,8 +3782,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 }
                 LRESULT(0)
             }
-            WM_KEYDOWN if wp.0 as u16 == VK_ESCAPE.0 => {
-                close();
+            WM_KEYDOWN if wp.0 as u16 == VK_ESCAPE.0 || wp.0 as u16 == VK_BACK.0 => {
+                // Back from a submenu first.
+                if with(|c| {
+                    let open = c.open_sub().is_some();
+                    c.hide_sub();
+                    open
+                }) != Some(true) && wp.0 as u16 == VK_ESCAPE.0
+                {
+                    close();
+                }
                 LRESULT(0)
             }
             WM_CLOSE => {

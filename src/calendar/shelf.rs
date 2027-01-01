@@ -86,6 +86,8 @@ struct Piece {
     size: CompositionPropertySet,
     /// The card, and what's on it with the clocks' hands.
     ground: Option<ContainerVisual>,
+    /// The bent edge of a card of glass (see `bevel`).
+    edge: Option<std::rc::Rc<crate::bevel::Edge>>,
     body: Option<ContainerVisual>,
     /// Those before them, fading out.
     last: Vec<Visual>,
@@ -93,6 +95,8 @@ struct Piece {
     loose: bool,
     /// Each clock's three hands.
     hands: Vec<SpriteVisual>,
+    /// What's on it, to draw again while the weather's sky moves (see `cards::motion`).
+    words: Option<SpriteVisual>,
     grip: SpriteVisual,
     badge: SpriteVisual,
     /// (The two flags: dark, and of glass.)
@@ -636,12 +640,25 @@ impl Shelf {
         for v in [&grip, &badge] {
             kids.InsertAtTop(v)?;
         }
-        let mut piece = Piece { holder, size, ground: None, body: None, last: Vec::new(), loose: false, hands: Vec::new(), grip, badge, shown: (t.kind, t.size, (at.dark, at.glass), 0), facts: no_facts(), clock: String::new() };
+        let mut piece = Piece { holder, size, ground: None, edge: None, body: None, last: Vec::new(), loose: false, hands: Vec::new(), words: None, grip, badge, shown: (t.kind, t.size, (at.dark, at.glass), 0), facts: no_facts(), clock: String::new() };
         self.dress(at, &mut piece, t)?;
         if self.editing {
             mark_piece(c, &piece, t.kind, true);
         }
         Ok(piece)
+    }
+
+    /// The next picture of the sky on a weather card.
+    pub fn sky(&mut self, at: &At) {
+        if self.facts.weather.is_err() || crate::cards::motion::now().is_none() {
+            return;
+        }
+        for t in self.tiles.iter().filter(|t| t.kind == Kind::Weather) {
+            let Some(words) = self.pieces.get(&t.id).and_then(|p| p.words.as_ref()) else { continue };
+            let (w, h) = t.size.dips();
+            let drawn = picture(at, at.s, [w, h, 0.0], |pen| tile::draw_contents(pen, &self.facts, t.kind, t.size, false, at.glass));
+            let _ = drawn.and_then(|brush| words.SetBrush(&brush));
+        }
     }
 
     /// Draws a card again if it would look different: the old picture gives way to the new.
@@ -700,6 +717,7 @@ impl Shelf {
             // (One that won't go stays behind the new ones: no reason to leave the card half drawn.)
             let _ = kids.Remove(&v);
         }
+        p.words = Some(words);
         kids.InsertBelow(&body, &p.grip)?;
         match p.body.replace(body.clone()) {
             Some(old) => {
@@ -727,12 +745,13 @@ impl Shelf {
 
     /// A card's own piece of glass, which goes and stretches with it. Frosted as much as the
     /// notifications above, so it reads over anything.
-    fn pane(&self, at: &At, p: &Piece) -> Result<ContainerVisual> {
+    fn pane(&self, at: &At, p: &mut Piece) -> Result<ContainerVisual> {
         let panel: CompositionObject = self.list.Parent()?.cast()?;
         let (list, holder, size): (CompositionObject, CompositionObject, CompositionObject) = (self.list.cast()?, p.holder.cast()?, p.size.cast()?);
         let on = |axis: &str| format!("(1.0 - z.Loose) * (p.Offset.{axis} + l.Offset.{axis}) + h.Offset.{axis}");
-        let glass = at.shards.borrow().follower(at.gfx, tile::ROUND * at.s, super::soft::card_tint(at.dark), [&on("X"), &on("Y")], &[("p", &panel), ("l", &list), ("h", &holder), ("z", &size)])?;
+        let (glass, edge) = at.shards.borrow().follower(at.gfx, tile::ROUND * at.s, super::soft::card_tint(at.dark), [&on("X"), &on("Y")], &[("p", &panel), ("l", &list), ("h", &holder), ("z", &size)])?;
         follow(&at.gfx.compositor, &glass.cast()?, "Size", "Vector2(z.Size.X, z.Size.Y)", &p.size)?;
+        p.edge = edge;
         Ok(glass)
     }
 

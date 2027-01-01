@@ -5,6 +5,7 @@
 /// The larger cards in the notification center.
 pub mod tile;
 pub mod signs;
+pub mod motion;
 pub mod win;
 
 use crate::gfx::{Upright as _, Formats as _};
@@ -57,13 +58,170 @@ pub enum Card {
 
 /// One hour or day ahead: its name, the weather code, by day, and the low and high (or the hour's
 /// temperature, twice).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ahead {
     pub name: String,
     pub code: u32,
     pub day: bool,
     pub low: f32,
     pub high: f32,
+    /// What more it says when clicked: label and value.
+    pub more: Vec<(String, String)>,
+}
+
+thread_local! {
+    /// The part of the open weather panel that was clicked (0: none; 1: now; then the hours, then
+    /// the days).
+    static WEATHER_PICK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How round a clicked part's light is.
+pub const PART_ROUND: f32 = 8.0;
+
+/// How bright the light under the mouse is, and the clicked part's: faint and clear, as Windows'
+/// own lists tell the two apart.
+pub const UNDER_MOUSE: f32 = 0.05;
+pub const CLICKED: f32 = 0.17;
+
+/// One more than the last part.
+pub const PARTS: usize = 24;
+
+thread_local! {
+    /// How far each part is under the mouse, while the panel they're on is drawn.
+    static HOVERED: std::cell::Cell<[f32; PARTS]> = const { std::cell::Cell::new([0.0; PARTS]) };
+}
+
+/// Tells the panel about to be drawn which parts are under the mouse. It draws their light itself,
+/// behind their words.
+pub fn hover_weather(parts: [f32; PARTS]) {
+    HOVERED.set(parts);
+}
+
+pub fn hovered(k: usize) -> f32 {
+    HOVERED.get().get(k).copied().unwrap_or(0.0)
+}
+
+pub const PICK_NOW: usize = 1;
+pub const PICK_HOUR: usize = 2;
+pub const PICK_DAY: usize = 8;
+
+/// Shows more about part `k`, or puts it away if it's showing. 0 puts it away.
+pub fn pick_weather(k: usize) {
+    WEATHER_PICK.set(if WEATHER_PICK.get() == k { 0 } else { k });
+}
+
+pub fn weather_picked() -> usize {
+    WEATHER_PICK.get()
+}
+
+/// The tallest a clicked part's details are (a day's six lines), with the gap above.
+pub const MOST_DETAILS: f32 = 30.0 + 3.0 * 36.0 + 4.0;
+
+/// How long the details take to move to another part.
+const TWEEN_MS: f32 = 240.0;
+
+#[derive(Clone, Copy)]
+struct Tween {
+    /// The height they set off from.
+    tall: f32,
+    /// The part whose words are on their way out (0: none were showing), and how visible it was.
+    was: usize,
+    was_a: f32,
+    at: std::time::Instant,
+}
+
+thread_local! {
+    static TWEEN: std::cell::Cell<Option<Tween>> = const { std::cell::Cell::new(None) };
+}
+
+/// The details change from part `was`, `tall` DIPs tall, to what's clicked now.
+pub fn tween_details(was: usize, tall: f32) {
+    // Clicked again before the last change was through: it carries on with what can be seen.
+    let (was, was_a) = match tween() {
+        Some(t) if t.u < 0.3 && t.was != 0 => (t.was, t.old_a()),
+        Some(t) => (was, t.new_a()),
+        None => (was, 1.0),
+    };
+    let moves = crate::motion::windows_animates() && !crate::motion::reduced();
+    TWEEN.set(moves.then(|| Tween { tall, was, was_a, at: std::time::Instant::now() }));
+}
+
+/// Where that movement is.
+#[derive(Clone, Copy)]
+struct Moved {
+    tall: f32,
+    was: usize,
+    was_a: f32,
+    /// 0..1 of the time, and of the way (quick at first, settling gently).
+    u: f32,
+    p: f32,
+}
+
+impl Moved {
+    fn old_a(&self) -> f32 {
+        self.was_a * (1.0 - self.u / 0.4).max(0.0)
+    }
+
+    fn new_a(&self) -> f32 {
+        ((self.u - 0.2) / 0.8).clamp(0.0, 1.0)
+    }
+}
+
+fn tween() -> Option<Moved> {
+    let t = TWEEN.get()?;
+    let u = t.at.elapsed().as_secs_f32() * 1000.0 / TWEEN_MS;
+    if u >= 1.0 {
+        TWEEN.set(None);
+        return None;
+    }
+    Some(Moved { tall: t.tall, was: t.was, was_a: t.was_a, u, p: 1.0 - (1.0 - u).powi(3) })
+}
+
+/// The details are still moving.
+pub fn details_moving() -> bool {
+    tween().is_some()
+}
+
+/// How bright part `k`'s own light is while `picked` is the clicked one: it fades in there and out
+/// of the one before, each in its place.
+pub fn clicked_light(k: usize, picked: usize) -> f32 {
+    let change = tween().filter(|t| t.was != picked).map(|t| (t.was, t.p));
+    CLICKED * match change {
+        Some((_, p)) if k == picked => p,
+        Some((was, p)) if k == was => 1.0 - p,
+        None if k == picked => 1.0,
+        _ => 0.0,
+    }
+}
+
+/// One of the details' words.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Line {
+    Name,
+    Label(usize),
+    Value(usize),
+}
+
+/// The words to draw as details go from `old` to `new`, each with how visible it is: what's the
+/// same in both doesn't move, the rest gives way softly.
+fn changing<'a>(old: (&'a str, &'a [(String, String)]), new: (&'a str, &'a [(String, String)]), old_a: f32, new_a: f32) -> Vec<(Line, &'a str, f32)> {
+    let word = |d: (&'a str, &'a [(String, String)]), line: Line| match line {
+        Line::Name => Some(d.0),
+        Line::Label(i) => d.1.get(i).map(|m| m.0.as_str()),
+        Line::Value(i) => d.1.get(i).map(|m| m.1.as_str()),
+    };
+    let lines = (0..old.1.len().max(new.1.len())).flat_map(|i| [Line::Label(i), Line::Value(i)]);
+    let mut out = vec![];
+    for line in std::iter::once(Line::Name).chain(lines) {
+        let (a, b) = (word(old, line), word(new, line));
+        if a == b {
+            out.extend(b.map(|t| (line, t, 1.0)));
+        } else {
+            out.extend(a.filter(|_| old_a > 0.0).map(|t| (line, t, old_a)));
+            out.extend(b.filter(|_| new_a > 0.0).map(|t| (line, t, new_a)));
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +238,67 @@ pub struct Weather {
     pub note: Option<String>,
     /// All of the panel it's on is the sky: it needs none of its own.
     pub bare: bool,
+    /// What more the current reading says when clicked.
+    pub more: Vec<(String, String)>,
+    /// What's been clicked (see `pick_weather`).
+    pub picked: usize,
+}
+
+impl Weather {
+    /// The clicked part: its name and what more it says.
+    pub fn shown(&self) -> Option<(&str, &[(String, String)])> {
+        self.details(self.picked)
+    }
+
+    pub(crate) fn details(&self, k: usize) -> Option<(&str, &[(String, String)])> {
+        let (name, more) = match k {
+            PICK_NOW => (crate::lang::t("Now"), &self.more),
+            k if (PICK_HOUR..PICK_DAY).contains(&k) => self.hours.get(k - PICK_HOUR).map(|a| (a.name.as_str(), &a.more))?,
+            k if k >= PICK_DAY => self.days.get(k - PICK_DAY).map(|a| (a.name.as_str(), &a.more))?,
+            _ => return None,
+        };
+        (!more.is_empty()).then_some((name, more.as_slice()))
+    }
+
+    /// The details' words this frame, each with how visible it is.
+    pub fn lines(&self) -> Vec<(Line, &str, f32)> {
+        let Some(new) = self.shown() else { return vec![] };
+        match tween() {
+            // From one part to another.
+            Some(t) if let Some(old) = self.details(t.was) => changing(old, new, t.old_a(), t.new_a()),
+            // Opening, they fade in; at rest they're simply there.
+            t => changing(new, new, 0.0, 0.0).into_iter().map(|(l, w, _)| (l, w, t.map_or(1.0, |t| t.p))).collect(),
+        }
+    }
+
+    /// Where part `k` is on a card `width` wide, from its top left: what's lit when it's been
+    /// clicked and what's lit under the mouse, so the two are one shape.
+    fn part(&self, k: usize, width: f32) -> D2D_RECT_F {
+        if k == PICK_NOW {
+            rect(6.0, 6.0, width - 6.0, NOW_H - 5.0)
+        } else if k < PICK_DAY {
+            let cell = (width - 16.0) / self.hours.len().max(1) as f32;
+            let x = 8.0 + (k - PICK_HOUR) as f32 * cell;
+            rect(x + 1.0, NOW_H + 4.0, x + cell - 1.0, NOW_H + 71.0)
+        } else {
+            let days = NOW_H + if self.hours.is_empty() { 0.0 } else { HOURS_H } + 7.0;
+            let y = days + (k - PICK_DAY) as f32 * DAY_H;
+            rect(8.0, y + 1.0, width - 8.0, y + DAY_H - 1.0)
+        }
+    }
+
+    /// How tall they are this frame.
+    pub fn shown_now(&self) -> f32 {
+        match tween() {
+            Some(t) => t.tall + (self.shown_height() - t.tall) * t.p,
+            None => self.shown_height(),
+        }
+    }
+
+    /// How tall the clicked part's details are.
+    pub fn shown_height(&self) -> f32 {
+        self.shown().map_or(0.0, |(_, more)| 30.0 + more.len().div_ceil(2) as f32 * 36.0)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,12 +318,25 @@ const DAY_H: f32 = 27.0;
 const NOTE_H: f32 = 22.0;
 
 impl Card {
+    /// What can be clicked on it, from its top left corner.
+    pub fn spots(&self) -> Vec<crate::cards::win::Spot> {
+        let Card::Weather(w) = self else { return vec![] };
+        let width = self.width();
+        let hours = (0..w.hours.len()).map(|i| (PICK_HOUR + i, w.hours[i].name.as_str()));
+        let days = (0..w.days.len()).map(|i| (PICK_DAY + i, w.days[i].name.as_str()));
+        std::iter::once((PICK_NOW, w.temp.as_str())).chain(hours).chain(days)
+            // (Only what says more when clicked.)
+            .filter(|p| w.details(p.0).is_some())
+            .map(|(k, what)| crate::cards::win::Spot { id: crate::cards::win::PICK + k, what: what.into(), stay: true, area: w.part(k, width), on_card: true })
+            .collect()
+    }
+
     pub fn height(&self) -> f32 {
         match self {
             Card::Weather(w) => {
                 let hours = if w.hours.is_empty() { 0.0 } else { HOURS_H };
                 let days = if w.days.is_empty() { 0.0 } else { w.days.len() as f32 * DAY_H + 14.0 };
-                NOW_H + hours + days + if w.note.is_some() { NOTE_H } else { 0.0 }
+                NOW_H + hours + days + w.shown_now() + if w.note.is_some() { NOTE_H } else { 0.0 }
             }
             Card::Quote { .. } => 48.0,
             Card::Rings(_) => 104.0,
@@ -522,6 +754,17 @@ impl Pen<'_> {
         self.text(&format!("{}   {}", w.word, w.range), rect(l, r.top + 66.0, rt, r.top + 84.0), 12.0, 500, -1, fg, 0.9)?;
         self.sky_beside(w.code, w.day, rt - 28.0, r.top + 40.0, 58.0, t, fg)?;
         let mut y = r.top + NOW_H;
+        let tall = w.shown_now();
+        // The clicked part's light and the faint one under the mouse, behind everything on them.
+        let picked = if w.shown().is_some() { w.picked } else { 0 };
+        for k in PICK_NOW..PARTS {
+            let lit = clicked_light(k, picked);
+            let a = if lit > 0.0 || k == picked { lit } else { UNDER_MOUSE * hovered(k) };
+            if a > 0.0 && w.details(k).is_some() {
+                let p = w.part(k, r.right - r.left);
+                self.fill(rect(r.left + p.left, r.top + p.top, r.left + p.right, r.top + p.bottom), PART_ROUND, &self.brush(fg, a)?.cast()?);
+            }
+        }
         let rule = |y: f32| -> Result<()> {
             self.fill(rect(l, y, rt, y + 1.0 / self.s), 0.0, &self.brush(fg, 0.22)?.cast()?);
             Ok(())
@@ -559,6 +802,31 @@ impl Pen<'_> {
             }
             y += 7.0;
         }
+        if w.shown().is_some() {
+            rule(y)?;
+            let half = (rt - l) / 2.0;
+            for (line, word, a) in w.lines() {
+                // (Each line once there's room for it.)
+                let (i, value) = match line {
+                    Line::Name => {
+                        if tall >= 26.0 {
+                            self.text(word, rect(l, y + 7.0, rt, y + 25.0), 12.5, 700, -1, fg, a)?;
+                        }
+                        continue;
+                    }
+                    Line::Label(i) => (i, false),
+                    Line::Value(i) => (i, true),
+                };
+                let (x, top) = (l + (i % 2) as f32 * half, y + 28.0 + (i / 2) as f32 * 36.0);
+                if top + 33.0 > y + tall + 4.0 {
+                } else if value {
+                    self.text(word, rect(x, top + 15.0, x + half - 4.0, top + 33.0), 13.0, 600, -1, fg, a)?;
+                } else {
+                    self.text(word, rect(x, top, x + half - 4.0, top + 15.0), 11.0, 500, -1, fg, 0.72 * a)?;
+                }
+            }
+        }
+        y += tall;
         if let Some(note) = &w.note {
             self.text(note, rect(l, y - 4.0, rt, y + NOTE_H - 6.0), 11.0, 500, -1, fg, 0.8)?;
         }
@@ -730,4 +998,43 @@ impl Card {
             }
         }
     }
+}
+
+#[test]
+fn a_clicked_part_of_the_weather_shows_and_goes_away() {
+    let more = vec![("Wind".to_string(), "9 km/h".to_string())];
+    let hour = Ahead { name: "7 PM".into(), code: 0, day: false, low: 1.0, high: 1.0, more: more.clone() };
+    let mut w = Weather { city: "A".into(), temp: "1".into(), word: "Clear".into(), range: String::new(), code: 0, day: true, hours: vec![hour], days: vec![], note: None, bare: false, more, picked: 0 };
+    assert!(w.shown().is_none());
+    pick_weather(PICK_HOUR);
+    w.picked = weather_picked();
+    assert_eq!(w.shown().unwrap().0, "7 PM");
+    pick_weather(PICK_HOUR);
+    assert_eq!(weather_picked(), 0);
+    w.picked = PICK_DAY;
+    assert!(w.shown().is_none() && w.shown_height() == 0.0);
+}
+
+#[test]
+fn every_clickable_part_of_the_weather_is_lit_in_its_own_shape() {
+    let ahead = |n: &str| Ahead { name: n.into(), code: 0, day: true, low: 1.0, high: 2.0, more: vec![("a".into(), "b".into())] };
+    let w = Weather { city: "A".into(), temp: "1".into(), word: "Clear".into(), range: String::new(), code: 0, day: true, hours: vec![ahead("1"), ahead("2")], days: vec![ahead("Mon")], note: None, bare: false, more: vec![("a".into(), "b".into())], picked: 0 };
+    let card = Card::Weather(w.clone());
+    let spots = card.spots();
+    assert_eq!(spots.len(), 4);
+    for s in spots {
+        let p = w.part(s.id - crate::cards::win::PICK, card.width());
+        assert_eq!((s.area.left, s.area.top, s.area.right, s.area.bottom), (p.left, p.top, p.right, p.bottom));
+    }
+}
+
+#[test]
+fn what_stays_the_same_doesnt_fade_as_the_details_change() {
+    let row = |a: &str, b: &str| (a.to_string(), b.to_string());
+    let old = [row("Wind", "7 km/h"), row("Humidity", "81%")];
+    let new = [row("Wind", "8 km/h"), row("Humidity", "81%")];
+    let out = changing(("8 PM", &old), ("7 PM", &new), 0.5, 0.25);
+    assert!(out.contains(&(Line::Label(0), "Wind", 1.0)) && out.contains(&(Line::Value(1), "81%", 1.0)));
+    assert!(out.contains(&(Line::Value(0), "7 km/h", 0.5)) && out.contains(&(Line::Value(0), "8 km/h", 0.25)));
+    assert_eq!(out.iter().filter(|o| o.0 == Line::Name).count(), 2);
 }

@@ -80,6 +80,11 @@ impl Paint<'_> {
         Paint { dwrite: self.dwrite.clone(), ox: self.ox + by, ..*self }
     }
 
+    /// The same with everything drawn for `s` pixels to a DIP.
+    pub fn sized(&self, s: f32) -> Paint<'_> {
+        Paint { dwrite: self.dwrite.clone(), s, ..*self }
+    }
+
     fn brush(&self, c: (f32, f32, f32), a: f32) -> Result<ID2D1SolidColorBrush> {
         unsafe { self.d.CreateSolidColorBrush(&D2D1_COLOR_F { r: c.0, g: c.1, b: c.2, a }, None) }
     }
@@ -106,23 +111,6 @@ impl Paint<'_> {
     pub fn sign(&self, code: u32, day: bool, x: f32, y: f32, k: f32, a: f32) -> Result<()> {
         let s = self.s;
         self.pen(self.ink > 0.5, D2D1_COLOR_F::default(), |pen| pen.sign(code, day, x / s, y / s, k / s, a, self.ink < 0.5, 0.0))
-    }
-
-    /// The colours a widget on a side dock stands on (see `chips::backdrop`), from corner to corner
-    /// like the board's blocks, and in from the glass's edge like the highlight.
-    fn backdrop(&self, w: f32, (from, to): (crate::cards::Rgb, crate::cards::Rgb)) -> Result<()> {
-        // Straight-edged: the widget is cut to its rounded shape, which stays still as this slides.
-        let gap = (5.0 * self.s).round();
-        let (l, t, r, b) = (self.ox + gap, self.oy + gap, self.ox + w - gap, self.oy + self.h - gap);
-        unsafe {
-            let stop = |position: f32, c: crate::cards::Rgb| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: c.0, g: c.1, b: c.2, a: 1.0 } };
-            let plain: ID2D1RenderTarget = self.d.cast()?;
-            let stops = plain.CreateGradientStopCollection(&[stop(0.0, from), stop(1.0, to)], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
-            let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: D2D_POINT_2F { x: l, y: t }, endPoint: D2D_POINT_2F { x: r, y: b } };
-            let brush = self.d.CreateLinearGradientBrush(&line, None, &stops)?;
-            self.d.FillRectangle(&D2D_RECT_F { left: l, top: t, right: r, bottom: b }, &brush);
-        }
-        Ok(())
     }
 
     /// Text from `x`, centred on `mid` top to bottom, clipped at `right`. Returns its width.
@@ -221,7 +209,8 @@ pub fn paint(ctx: &Ctx, surface: &CompositionDrawingSurface, w: f32, f: impl FnO
         surface.Resize(SizeInt32 { Width: (w*density).ceil().max(1.0) as i32, Height: (ctx.h*density).ceil() as i32 })?;
         let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
         let mut off = POINT::default();
-        let (d, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
+        // (A side dock isn't mirrored: see `Gfx::set_mirrored`.)
+        let (d, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl() && !side)?;
         d.SetDpi(96.0*density, 96.0*density);
         d.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
         // The dock rotates the surface. Swap the drawing bounds about its
@@ -268,92 +257,6 @@ impl Paint<'_> {
         }
         Ok(())
     }
-}
-
-/// A rail cell uses the full dock thickness. The icon, measurement and
-/// optional third line have independent sizes, even for long numbers.
-pub enum Detail<'a> {
-    Plain,
-    Meter(f32, (f32, f32, f32)),
-    Change(&'a str, (f32, f32, f32)),
-    /// The weather's sign in place of the icon.
-    Sky(u32, bool),
-    Quota(Option<&'a (Vec<u8>, u32, u32)>, Option<f32>, (f32, f32, f32)),
-}
-
-pub fn rail_tile(ctx: &Ctx, surface: &CompositionDrawingSurface, top: &str, face: Face,
-                 value: &str, page: usize) -> Result<super::Drawn> {
-    rail_card(ctx, surface, top, face, value, page, Detail::Plain)
-}
-
-pub fn rail_card(ctx: &Ctx, surface: &CompositionDrawingSurface, top: &str, face: Face,
-                 value: &str, page: usize, detail: Detail) -> Result<super::Drawn> {
-    rail_details(ctx, surface, top, face, value, page, detail, &[])
-}
-
-pub fn rail_details(ctx: &Ctx, surface: &CompositionDrawingSurface, top: &str, face: Face,
-                    value: &str, page: usize, detail: Detail, rows: &[(&str, &str)]) -> Result<super::Drawn> {
-    let w = ctx.h;
-    let s = w / 70.;
-    let levels = rows.len().min(2);
-    let extra = (ctx.preferred_form.unwrap_or(1).saturating_sub(1) as usize).min(levels);
-    let step = 36. * s;
-    let extent = w + extra as f32 * step;
-    paint(ctx, surface, extent, |p| {
-        if let Some(c) = ctx.cfg.widget_look().and_then(|l| crate::cards::win::chips::backdrop(l, ctx.id, None)) {
-            p.backdrop(w, c)?;
-        }
-        let line = |text: &str, face, mid: f32, size: f32, alpha, colour| -> Result<()> {
-            let size = size * s;
-            let width = measure(ctx, text, face, size);
-            let fit = ((w - 12. * s) / width.max(1.)).clamp(0.70, 1.);
-            let left = ((w - width * fit) / 2.).max(6. * s);
-            p.text(text, left, mid * s, w - 4. * s, face, size * fit, colour, alpha)?;
-            Ok(())
-        };
-        let ink = p.ink();
-        for (i, &(label, reading)) in rows.iter().take(extra).enumerate() {
-            let y = 70. + i as f32 * 36.;
-            p.round(11.*s, (y-4.)*s, w-11.*s, (y-3.)*s, 0.5*s, ink, 0.18)?;
-            line(label, Face::Bold, y + 5., 12.5, 0.91, ink)?;
-            line(reading, Face::Bold, y + 20., 14., 1., ink)?;
-        }
-        if let Detail::Change(delta, colour) = detail {
-            line(top, Face::Bold, 16., 13., 0.86, ink)?;
-            line(value, Face::Bold, 34., 16., 1., ink)?;
-            return line(delta, Face::Bold, 52., 13., 1., colour);
-        }
-        let meter = match detail {
-            Detail::Meter(frac, colour) | Detail::Quota(_, Some(frac), colour) => Some((frac, colour)),
-            _ => None,
-        };
-        let top_y = if meter.is_some() { 20. } else { 22. };
-        if let Detail::Sky(code, day) = detail {
-            p.sign(code, day, w / 2., top_y * s, 32. * s, 1.)?;
-        } else if let Detail::Quota(Some(logo), _, _) = detail {
-            let size = 12. * s;
-            let tw = measure(ctx, top, Face::Bold, size).min(30. * s);
-            let x = (w - 26. * s - tw) / 2.;
-            p.image(logo, x, (top_y - 10.5) * s, 21. * s, 4. * s)?;
-            p.text(top, x + 26. * s, top_y * s, w - 4. * s, Face::Bold, size, ink, 0.88)?;
-        } else {
-            let size = match face { Face::Emoji => 25., Face::Icon => 21., _ => 14. };
-            line(top, face, top_y, size, 0.96, ink)?;
-        }
-        let value_y = if meter.is_some() { 42. } else { 47. };
-        line(value, Face::Bold, value_y, 18., 1., ink)?;
-        if let Some((frac, colour)) = meter {
-            p.centered_bar(14. * s, 57. * s, 42. * s, frac, colour, 1.)?;
-        }
-        Ok(())
-    })?;
-    Ok(super::Drawn { w: extent, zones: vec![[0., extent]], min: w, max: w + levels as f32 * step,
-        form: extra as u8 + 1, page: page as u32, ..Default::default() })
-}
-
-/// How many rows under its reading a side dock's widget has been made tall enough for.
-pub fn rail_extra(ctx: &Ctx) -> usize {
-    (ctx.preferred_form.unwrap_or(1).saturating_sub(1) as usize).min(2)
 }
 
 #[cfg(test)]

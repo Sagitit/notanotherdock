@@ -8,8 +8,8 @@ use windows::UI::Composition::CompositionDrawingSurface;
 
 #[derive(Clone, Debug)]
 pub enum Chip {
-    /// `hint`: what's coming ("Rain from 6 PM").
-    Weather { code: u32, day: bool, temp: String, word: String, range: String, hint: Option<String>, brief: String, hours: Vec<Ahead>, old: bool },
+    /// `hint`: what's coming ("Rain from 6 PM"). `ends`: the day's high and low.
+    Weather { code: u32, day: bool, temp: String, word: String, range: String, hint: Option<String>, brief: String, ends: [String; 2], hours: Vec<Ahead>, old: bool },
     Reading { symbol: Symbol, value: String, full: Option<f32>, points: Vec<f32> },
     Quote { symbol: String, price: String, change: String, up: bool, points: Vec<f32>, old: bool },
     /// `swing`: how its level's surface swings (see `slosh`).
@@ -92,7 +92,7 @@ fn block(look: Look) -> bool {
 
 /// Whether each block lights up under the mouse, in its own shape, instead of the glass behind.
 pub fn lights_blocks(cfg: &crate::config::Config, id: WidgetId) -> bool {
-    id != WidgetId::Music && !cfg.layout.dock_edge.side() && cfg.dock_look().is_some_and(|l| block(l) || l == Look::Soft)
+    id != WidgetId::Music && cfg.dock_look().is_some_and(|l| block(l) || l == Look::Soft)
 }
 
 /// Whether they stand in one block together: the board's batteries, whose levels fill the glass.
@@ -113,8 +113,8 @@ fn corner(ctx: &Ctx, look: Look) -> f32 {
 /// The shape (pixels) a widget's picture is cut to: how far in from the glass's edge, and how
 /// round. It's the shape that lights up under the mouse, so nothing shows outside it as it scrolls.
 pub fn frame(ctx: &Ctx) -> (f32, f32) {
-    // (Liquid glass's widgets are as big as their glass.)
-    if ctx.cfg.dock_look().is_some_and(soft) {
+    // (Liquid glass's widgets are as big as their glass, and so are all of them at the side.)
+    if ctx.cfg.layout.dock_edge.side() || ctx.cfg.dock_look().is_some_and(soft) {
         return (0.0, ctx.radius);
     }
     let edge = (5.0 * ctx.s).round();
@@ -132,6 +132,9 @@ pub fn light(ctx: &Ctx, surface: &CompositionDrawingSurface, w: f32, lit: &[[f32
     let look = ctx.cfg.dock_look().unwrap_or_default();
     let (edge, round) = frame(ctx);
     let (c, a) = if matches!(look, Look::Board | Look::Soft) && ctx.light { ((0.0, 0.0, 0.0), 0.07) } else { (WHITE, if look == Look::Tiles { 0.06 } else { 0.12 }) };
+    if ctx.cfg.layout.dock_edge.side() {
+        return super::rail::light(ctx, surface, w, c, a);
+    }
     paint(ctx, surface, w, |p: &Paint| {
         p.pen(!ctx.light, crate::settings::accent_on(!ctx.light), |pen| {
             let sheet = Sheet { pen: Some(pen), w: w / p.s, top: 0.0, spots: vec![], seconds: 0.0, grown: 1.0, dock: true, part: Part::All };
@@ -401,8 +404,11 @@ fn one_item_never_starts_wider_than_the_room_it_has() {
     assert_eq!((items, need[1], need[0]), (vec![1, 0], 140.0, 60.0));
 }
 
-/// Draws `chips` as a widget: as many as fit, side by side.
+/// Draws `chips` as a widget: as many as fit, side by side (on a dock at the side: see `rail`).
 pub fn draw(ctx: &Ctx, surface: &CompositionDrawingSurface, look: Look, chips: &[Chip], turn: Turn) -> Result<Shown> {
+    if ctx.cfg.layout.dock_edge.side() {
+        return super::rail::draw(ctx, surface, look, chips, turn);
+    }
     let s = ctx.s;
     let blocks = block(look);
     let soft = soft(look);
@@ -622,6 +628,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
             let face = if fit > 0 && !hours.is_empty() { 0 } else { face };
             match look {
                 Look::Flyouts => {
+                    s.motion(*code, *day, r, 0.0, !s.dark())?;
                     let (more, hint_a) = steps(ease(1, room >= sizes[2]));
                     let (moved, beside_a) = (more, if sizes[2] > sizes[1] { hint_a * fits(room, sizes[2]) } else { 0.0 });
                     let left = x - mix(sizes[0] * k, mix(sizes[1], sizes[2], moved).min(room), worded) / 2.0;
@@ -639,6 +646,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                     let (more, hint_a) = steps(ease(1, room >= sizes[2]));
                     let (top, bottom) = sky(*code, *day);
                     s.shade(r, 0.0, top, bottom, false)?;
+                    s.motion(*code, *day, r, 0.0, false)?;
                     let left = x - mix(sizes[0] * k, mix(sizes[1], sizes[2], more).min(room), worded) / 2.0;
                     s.sky(*code, *day, left + 18.0 * k, mid, 36.0 * k, false)?;
                     from(temp, left + 40.0 * k, mid, 20.0 * k, 600, WHITE, a)?;
@@ -648,6 +656,7 @@ fn chip(s: &Sheet, look: Look, c: &Chip, r: D2D_RECT_F, first: bool, face: usize
                 }
                 _ => {
                     s.fill(r, 0.0, BLUE, 1.0)?;
+                    s.motion(*code, *day, r, 0.0, false)?;
                     if face == 0 {
                         let y = mid - 11.0 * worded;
                         let left = x - (32.0 + m(temp, 18.0, 600)) / 2.0;
@@ -905,7 +914,7 @@ pub fn example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, si
     let past = [wave(0.32, 0.13, 0.5), wave(0.42, 0.02, 0.2), wave(0.24, 0.10, 0.4), wave(0.5, 0.2, 0.7)];
     let read = |symbol, title: &str, value: &str, detail: &str, i: usize, full| Reading { symbol, title: title.into(), value: value.into(), detail: detail.into(), points: past[i].clone(), full };
     let chip_of = |symbol, value: &str, i: usize, full| Chip::Reading { symbol, value: value.into(), full: Some(full), points: past[i].clone() };
-    let sky = Chip::Weather { code: 2, day: true, temp: "14\u{B0}".into(), word: crate::lang::t("Partly cloudy").into(), range: crate::lang::t("High 15\u{B0}, low 6\u{B0}").into(), hint: Some(crate::lang::t("Rain from 6 PM").into()), brief: String::new(), hours: vec![], old: false };
+    let sky = Chip::Weather { code: 2, day: true, temp: "14\u{B0}".into(), word: crate::lang::t("Partly cloudy").into(), range: crate::lang::t("High 15\u{B0}, low 6\u{B0}").into(), hint: Some(crate::lang::t("Rain from 6 PM").into()), brief: String::new(), ends: Default::default(), hours: vec![], old: false };
     let battery = |symbol, percent| Chip::Battery { symbol, percent, charging: false, swing: [0.0; 2], time: None, name: String::new() };
     // Each island with its widths.
     let sizes = match look { Look::Flyouts => [116.0, 42.0, 34.0], Look::Board => [188.0, 92.0, 42.0], _ => [104.0, 64.0, 64.0] };
@@ -970,7 +979,7 @@ fn soft_example(ctx: &ID2D1DeviceContext, dwrite: &IDWriteFactory, look: Look, s
     let wave = |from: f32, by: f32, step: f32| -> Vec<f32> { (0..60).map(|i| from + by * ((i as f32 * step).sin() + (i as f32 * step * 2.7).sin() * 0.6)).collect() };
     let chip_of = |symbol, value: &str, full| Chip::Reading { symbol, value: value.into(), full: Some(full), points: vec![] };
     let battery = |symbol, percent, charging| Chip::Battery { symbol, percent, charging, swing: [0.0; 2], time: None, name: String::new() };
-    let sky = Chip::Weather { code: 2, day: true, temp: "14\u{B0}".into(), word: crate::lang::t("Partly cloudy").into(), range: crate::lang::t("High 15\u{B0}, low 6\u{B0}").into(), hint: None, brief: "H:15\u{B0} L:6\u{B0}".into(), hours: vec![], old: false };
+    let sky = Chip::Weather { code: 2, day: true, temp: "14\u{B0}".into(), word: crate::lang::t("Partly cloudy").into(), range: crate::lang::t("High 15\u{B0}, low 6\u{B0}").into(), hint: None, brief: "H:15\u{B0} L:6\u{B0}".into(), ends: Default::default(), hours: vec![], old: false };
     // Each island's widgets, and how wide each is.
     let islands: [(Vec<Chip>, f32); 3] = [
         (vec![sky], 140.0),
@@ -1106,7 +1115,7 @@ impl Pen<'_> {
     }
 
     /// Draws `k` times as big around (x, y).
-    fn scaled(&self, k: f32, x: f32, y: f32, draw: impl FnOnce() -> Result<()>) -> Result<()> {
+    pub(super) fn scaled(&self, k: f32, x: f32, y: f32, draw: impl FnOnce() -> Result<()>) -> Result<()> {
         unsafe {
             let mut was = Matrix3x2::default();
             self.ctx.GetTransform(&mut was);
@@ -1119,7 +1128,7 @@ impl Pen<'_> {
     }
 
     /// Draws cut to `r` with `round` corners.
-    pub(super) fn rounded(&self, r: D2D_RECT_F, round: f32, draw: impl FnOnce() -> Result<()>) -> Result<()> {
+    pub(crate) fn rounded(&self, r: D2D_RECT_F, round: f32, draw: impl FnOnce() -> Result<()>) -> Result<()> {
         if round <= 0.0 {
             return draw();
         }
@@ -1259,7 +1268,7 @@ pub(super) fn load_bar(s: &Sheet, r: D2D_RECT_F, f: f32, ink: Rgb, c: Rgb) -> Re
     if f > 0.0 { s.fill(rect(r.left, r.top, mix(r.left, r.right, f.min(1.0)).max(r.left + h), r.bottom), h / 2.0, c, 1.0) } else { Ok(()) }
 }
 
-/// What a widget on a side dock, or the song, stands on in its look's own colours. `song`: the
+/// What a widget on a side dock with nothing to show yet, or the song, stands on in its look's own colours. `song`: the
 /// cover's colour.
 pub fn backdrop(look: Look, id: WidgetId, song: Option<Rgb>) -> Option<(Rgb, Rgb)> {
     let c = match id {
@@ -1280,7 +1289,7 @@ pub fn backdrop(look: Look, id: WidgetId, song: Option<Rgb>) -> Option<(Rgb, Rgb
 
 /// `id` stands on a colour of its own, so its words are white whatever the glass.
 pub fn on_colour(cfg: &crate::config::Config, id: WidgetId) -> bool {
-    (cfg.layout.dock_edge.side() || id == WidgetId::Music) && cfg.dock_look().is_some_and(|l| !matches!(l, Look::Flyouts | Look::SoftGlass))
+    id == WidgetId::Music && cfg.dock_look().is_some_and(|l| !matches!(l, Look::Flyouts | Look::SoftGlass))
 }
 
 #[test]
@@ -1301,16 +1310,34 @@ fn only_blocks_light_up_by_themselves() {
 }
 
 #[test]
-fn liquid_glass_has_looks_of_its_own_only_in_a_dock_at_the_bottom() {
+fn a_dock_has_the_same_looks_on_every_edge() {
     let mut cfg = crate::config::Config::default();
     cfg.appearance.background_color = "liquid".into();
     assert_eq!((cfg.widget_look(), cfg.dock_look()), (None, Some(Look::Soft)));
     cfg.widgets.liquid_widgets = "glass".into();
     assert_eq!(cfg.dock_look(), Some(Look::SoftGlass));
-    cfg.layout.dock_edge = crate::config::Edge::Left;
-    assert_eq!(cfg.dock_look(), None);
+    for edge in [crate::config::Edge::Left, crate::config::Edge::Right] {
+        cfg.layout.dock_edge = edge;
+        assert_eq!(cfg.dock_look(), Some(Look::SoftGlass));
+    }
     cfg.appearance.background_color = "system".into();
     assert_eq!((cfg.widget_look(), cfg.dock_look()), (Some(Look::Board), Some(Look::Board)));
+}
+
+#[test]
+fn another_background_can_choose_liquid_glass_widgets() {
+    let mut cfg = crate::config::Config::default();
+    cfg.appearance.background_color = "system".into();
+    cfg.widgets.widget_style = "soft".into();
+    // Always in colour, whatever was chosen under liquid glass.
+    cfg.widgets.liquid_widgets = "glass".into();
+    assert_eq!((cfg.widget_look(), cfg.dock_look()), (None, Some(Look::Soft)));
+    cfg.layout.dock_edge = crate::config::Edge::Left;
+    assert_eq!(cfg.dock_look(), Some(Look::Soft));
+    // Liquid glass keeps its own colour or glass choice.
+    cfg.layout.dock_edge = crate::config::Edge::Bottom;
+    cfg.appearance.background_color = "liquid".into();
+    assert_eq!(cfg.dock_look(), Some(Look::SoftGlass));
 }
 
 #[test]

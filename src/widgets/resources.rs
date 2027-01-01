@@ -117,7 +117,7 @@ fn start(before: Shown, after: Shown) {
             };
             if !gpu { sampler.gpu = None; }
             if !network { sampler.net = None; }
-            if !super::dock_shown() {
+            if !super::seen(WidgetId::Resources) {
                 sampler.pause();
                 away += 1;
                 if away == MINUTE {
@@ -411,31 +411,8 @@ impl Widget for ResourcesWidget {
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
         let s = ctx.s;
-        self.together = !ctx.cfg.layout.dock_edge.side() && ctx.cfg.dock_look().is_some();
+        self.together = ctx.cfg.dock_look().is_some();
         let (pad, gap, icon_w, size) = (14.0 * s, 16.0 * s, 18.0 * s, 13.0 * s);
-        if ctx.cfg.layout.dock_edge.side() {
-            self.flow.reset();
-            self.scrolls = self.items.len() > 1 + super::paint::rail_extra(ctx);
-            self.first %= self.items.len().max(1);
-            if let Some(it) = self.items.get(self.first) {
-                let colour = if ctx.light { (0.08, 0.31, 0.70) } else { (0.55, 0.84, 1.) };
-                let detail = it.frac.map_or(super::paint::Detail::Plain, |f| super::paint::Detail::Meter(f, colour));
-                let label = |item: &Item| match item.icon {
-                    '\u{E950}' => "CPU", '\u{E964}' => "RAM", '\u{E7F4}' => "GPU",
-                    '\u{E896}' => crate::lang::t("Down"), _ => crate::lang::t("Up"),
-                };
-                let available = it.frac.map(|v| format!("{:.0}%", 100. * (1. - v))).unwrap_or_default();
-                let mut rows = Vec::new();
-                for offset in 1..self.items.len().min(3) {
-                    let other = &self.items[(self.first + offset) % self.items.len()];
-                    rows.push((label(other), other.value.as_str()));
-                }
-                if rows.is_empty() { rows.push(("Counter", label(it))); }
-                if rows.len() < 2 && it.frac.is_some() { rows.push((crate::lang::t("Free"), available.as_str())); }
-                return super::paint::rail_details(ctx, surface, &it.icon.to_string(), Face::Icon, &it.value, self.first, detail, &rows);
-            }
-            return super::paint::rail_tile(ctx, surface, crate::lang::t("System"), Face::Text, "—", 0);
-        }
         if let Some(look) = ctx.cfg.dock_look() {
             use crate::cards::win::chips;
             let chips = self.chips();
@@ -507,7 +484,6 @@ impl Widget for ResourcesWidget {
         if !self.scrolls {
             return false;
         }
-        // (Side docks and liquid glass show the upload speed as one of its own.)
         self.first = super::pages::scrolled(self.first, if self.together { self.chips().len() } else { self.items.len() }, steps);
         true
     }

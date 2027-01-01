@@ -224,6 +224,7 @@ Click to see why	Нажмите, чтобы узнать причину
 Board	Доска
 Flyouts	Всплывающие
 Tiles	Плитки
+Soft	Мягкий
 Settings changed elsewhere. Reloaded the file. Please repeat your change.	Параметры изменены в другом месте. Файл загружен заново. Повторите изменение.
 Not Another Dock couldn't save the settings.\n\n{}\n{error}	Not Another Dock не удалось сохранить параметры.\n\n{}\n{error}
 Auto-hide dock	Автоматически скрывать док
@@ -332,6 +333,14 @@ the download is too big	загрузка слишком большая
 {minutes}m ago	{minutes} мин назад
 {}h ago	{} ч назад
 {}d ago	{} дн. назад
+Now	Сейчас
+{} now	{} сейчас
+{} recently	{} недавно
+Reading saved {} ago	Данные сохранены {} назад
+{}m	{} мин
+{}h {}m	{} ч {} мин
+{}d {}h	{} дн. {} ч
+config.json has a mistake in it, so the change wasn't saved over it. Fix the mistake (or undo your edit) and try again.	В config.json есть ошибка, поэтому изменение не сохранено. Исправьте ошибку (или отмените свою правку) и попробуйте ещё раз.
 Best power efficiency	Максимальная экономия
 Balanced	Сбалансированный
 Best performance	Максимальная производительность
@@ -353,10 +362,7 @@ Ethernet	Ethernet
 Wi-Fi	Wi-Fi
 Muted	Без звука
 Mute	Без звука
-Power mode · {}	Режим питания · {}
-Power Mode	Питание
 Sound output	Вывод звука
-No microphone found	Микрофон не найден
 No speakers found	Динамики не найдены
 On	Вкл.
 Off	Выкл.
@@ -615,6 +621,8 @@ Windows	Windows
 Your own	Свой
 Your own icon	Свой значок
 Choose	Выбрать
+Match the maximized window	Под цвет развёрнутого окна
+The bar takes on its colour or blur, so the two look like one	Панель берёт его цвет или размытие и выглядит с ним одним целым
 Window menu	Меню окон
 Your open windows, beside the app's name	Открытые окна рядом с названием приложения
 Search button	Кнопка поиска
@@ -1104,9 +1112,6 @@ Your picture	Ваша картинка
 Dongles need BatteryHub	Нужен BatteryHub
 No level	Нет данных
 No devices	Нет устройств
-Low	Низкий
-In use	Используется
-Device	Устройство
 Open BatteryHub	Открыть BatteryHub
 No devices. {HUB_NOTE}	Нет устройств. {HUB_NOTE}
  (charging)	 (заряжается)
@@ -1120,9 +1125,6 @@ Paused	Пауза
 Memory {}% ({} of {} GB)	Память {}% ({} из {} ГБ)
 GPU {g}%	ГП {g}%
 CPU {}%	ЦП {}%
-Up	Отдача
-Free	Свободно
-System	Система
 {} of {} GB	{} из {} ГБ
 999 KB/s	999 КБ/с
 Preparing…	Подготовка…
@@ -1136,10 +1138,6 @@ Add symbols	Добавьте тикеры
 Can't update	Не обновляется
 Set up	Настроить
 Offline	Не в сети
-Stale	Устарело
-Closed	Закрыт
-Company	Компания
-Market	Рынок
 Stocks: add symbols in Settings	Акции: добавьте тикеры в параметрах
 {} · {} · {} · as of {}	{} · {} · {} · на {}
 Weekly	Неделя
@@ -1150,9 +1148,6 @@ Check Codex CLI sign-in or connection	Проверьте вход в Codex CLI �
 No Claude usage available	Данные о расходе Claude недоступны
 Waiting for the next usage reading	Ждём следующие данные
 Usage	Расход
-Provider	Поставщик
-Status	Состояние
-No data	Нет данных
 Week	Неделя
 Usage window {}	Период расхода {}
 used so far	израсходовано
@@ -1175,7 +1170,6 @@ Thunderstorm	Гроза
 Set city	Указать город
 City not found	Город не найден
 No city	Нет города
-High / low	Макс. / мин.
 High {}, low {}	Макс. {}, мин. {}
 Waiting for the weather…	Ожидание погоды…
 Open the forecast	Открыть прогноз
@@ -1229,3 +1223,46 @@ Menus	Меню
 Match the dock	Как у дока
 This one looks like the dock's glass again	Снова выглядит как стекло дока
 Match	Как у дока
+Now	Сейчас
+Feels like	Ощущается
+Chance of rain	Вероятность дождя
+Wind	Ветер
+Humidity	Влажность
+High	Максимум
+Low	Минимум
+Sunrise	Восход
+Sunset	Закат
+Second screen	Второй экран
+{} of 4 bars	{} из 4 делений
+Wi-Fi is off.	Wi-Fi выключен.
+No Wi-Fi on this PC.	На этом компьютере нет Wi-Fi.
+Windows needs location on to list networks.	Чтобы показать сети, Windows нужна геолокация.
+Allow location	Разрешить геолокацию
+Known networks	Известные сети
+Other networks	Другие сети
+Connecting…	Подключение…
+Didn't connect. Click to try again.	Не удалось подключиться. Нажмите, чтобы повторить.
+Password needed	Нужен пароль
+Open, no password	Открытая, без пароля
+No networks found.	Сети не найдены.
+Bluetooth is off.	Bluetooth выключен.
+No Bluetooth on this PC.	На этом компьютере нет Bluetooth.
+Working…	Выполняется…
+Click to connect	Нажмите для подключения
+Connects when you turn it on	Подключается при включении
+No paired devices.	Нет сопряжённых устройств.
+Add a device	Добавить устройство
+Windows offers no power modes here.	Windows не предлагает здесь режимы питания.
+Energy saver	Энергосбережение
+PC screen only	Только экран компьютера
+Duplicate	Повторяющийся
+Extend	Расширить
+Second screen only	Только второй экран
+Cast to a TV	Транслировать на телевизор
+Another player	Другой проигрыватель
+Previous track	Предыдущий трек
+Next track	Следующий трек
+Place in the song	Позиция в треке
+Password	Пароль
+Press Enter to join	Нажмите Enter для подключения
+The menu key shows more	Клавиша меню открывает подробности

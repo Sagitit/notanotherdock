@@ -536,7 +536,34 @@ pub fn set_hdr(on: bool) {
 
 const PERSONALIZE: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
 
+/// What [`dark_mode`] last read, and when. It's asked many times for one picture, and with every
+/// move of the mouse.
+static DARK: std::sync::Mutex<Option<(bool, std::time::Instant)>> = std::sync::Mutex::new(None);
+/// It's read again after this long in any case, should Windows not have said that it changed.
+const DARK_KEPT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Windows said that its colours changed: dark or light is read again.
+pub fn colours_changed() {
+    *DARK.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn kept_for(kept: Option<(bool, std::time::Instant)>, now: std::time::Instant) -> Option<bool> {
+    kept.filter(|k| now.saturating_duration_since(k.1) < DARK_KEPT).map(|k| k.0)
+}
+
+/// Apps are dark.
 pub fn dark_mode() -> bool {
+    let now = std::time::Instant::now();
+    let mut kept = DARK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(dark) = kept_for(*kept, now) {
+        return dark;
+    }
+    let dark = read_dark_mode();
+    *kept = Some((dark, now));
+    dark
+}
+
+fn read_dark_mode() -> bool {
     unsafe {
         let mut v = 1u32;
         let mut size = 4u32;
@@ -557,7 +584,16 @@ pub fn set_dark_mode(dark: bool) {
     // Tell every window the colours changed: away from the UI, since each window may take a
     // while to answer (the panel shows the new state straight away meanwhile).
     std::thread::spawn(|| unsafe {
+        colours_changed();
         let topic = w!("ImmersiveColorSet");
         let _ = SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(topic.as_ptr() as isize), SMTO_ABORTIFHUNG, 200, None);
     });
+}
+
+#[test]
+fn dark_mode_is_kept_only_for_a_moment() {
+    let now = std::time::Instant::now();
+    assert_eq!(kept_for(None, now), None);
+    assert_eq!(kept_for(Some((true, now)), now + DARK_KEPT / 2), Some(true));
+    assert_eq!(kept_for(Some((true, now)), now + DARK_KEPT), None);
 }

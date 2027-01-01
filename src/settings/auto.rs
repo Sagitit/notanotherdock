@@ -27,6 +27,12 @@ fn speed(away: f32) -> f32 {
     (far * 0.006 + far * far * 0.00003).min(9.0) * away.signum()
 }
 
+/// Whether the page goes anywhere at `speed` from `place`: not in the still middle, nor past the
+/// first or last of its `most` pixels.
+fn goes(speed: f32, place: f32, most: f32) -> bool {
+    speed < 0.0 && place > 0.0 || speed > 0.0 && place < most
+}
+
 impl Settings {
     /// The middle button went down at (x, y). While it's scrolling already, that stops it.
     pub(super) fn auto_start(&mut self, x: f32, y: f32) {
@@ -84,15 +90,18 @@ impl Settings {
         unsafe { SetCursor(LoadCursorW(None, shape).unwrap_or_default()) };
     }
 
-    /// One frame of it, `dt` milliseconds long. True while it's on.
+    /// One frame of it, `dt` milliseconds long. True while the page moves: at rest there are no more
+    /// frames until the pointer moves (or the page gets longer).
     pub(super) fn auto_tick(&mut self, dt: f32) -> bool {
         let (s, most) = (self.s, self.navigation.max_scroll);
         let Some(auto) = self.input.auto.as_mut() else { return false };
-        auto.place = (auto.place + speed((auto.y - auto.at) / s) * dt.min(50.0) * s).clamp(0.0, most);
+        let speed = speed((auto.y - auto.at) / s);
+        auto.place = (auto.place + speed * dt.min(50.0) * s).clamp(0.0, most);
+        let goes = goes(speed, auto.place, most);
         let to = auto.place.round();
         self.navigation.scroll = to;
         self.navigation.scroll_to = to;
-        true
+        goes
     }
 
     fn marker(&self, x: f32, y: f32) -> Result<SpriteVisual> {
@@ -135,7 +144,7 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::speed;
+    use super::{goes, speed};
 
     #[test]
     fn the_page_runs_faster_the_further_the_pointer_is() {
@@ -144,5 +153,18 @@ mod tests {
         assert!(speed(60.0) > speed(30.0) && speed(30.0) > 0.0);
         assert_eq!(speed(-60.0), -speed(60.0));
         assert_eq!(speed(10_000.0), 9.0);
+    }
+
+    #[test]
+    fn no_frames_are_asked_for_while_the_page_cannot_move() {
+        // In the still middle, and pulled on past either end.
+        for (away, place) in [(0.0, 50.0), (12.0, 50.0), (-12.0, 50.0), (80.0, 100.0), (-80.0, 0.0)] {
+            assert!(!goes(speed(away), place, 100.0), "{away} {place}");
+        }
+        // Turned round at an end, and however slowly.
+        for (away, place) in [(-80.0, 100.0), (80.0, 0.0), (12.01, 50.0), (-12.01, 50.0), (80.0, 99.9)] {
+            assert!(goes(speed(away), place, 100.0), "{away} {place}");
+        }
+        assert!(!goes(speed(80.0), 0.0, 0.0), "a page that fits");
     }
 }

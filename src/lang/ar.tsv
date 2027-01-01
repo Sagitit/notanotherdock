@@ -224,6 +224,7 @@ Click to see why	انقر لمعرفة السبب
 Board	اللوحة
 Flyouts	المنبثقات
 Tiles	المربعات
+Soft	ناعم
 Settings changed elsewhere. Reloaded the file. Please repeat your change.	تغيرت الإعدادات في مكان آخر. أعيدت قراءة الملف. كرر التغيير من فضلك.
 Not Another Dock couldn't save the settings.\n\n{}\n{error}	تعذر على Not Another Dock حفظ الإعدادات.\n\n{}\n{error}
 Auto-hide dock	إخفاء شريط الإرساء تلقائيًا
@@ -332,6 +333,14 @@ the download is too big	التنزيل كبير جدًا
 {minutes}m ago	قبل {minutes} د
 {}h ago	قبل {} س
 {}d ago	قبل {} ي
+Now	الآن
+{} now	{} الآن
+{} recently	{} مؤخرًا
+Reading saved {} ago	حُفظت القراءة منذ {}
+{}m	{} د
+{}h {}m	{} س {} د
+{}d {}h	{} ي {} س
+config.json has a mistake in it, so the change wasn't saved over it. Fix the mistake (or undo your edit) and try again.	يوجد خطأ في config.json، لذا لم يُحفظ التغيير فوقه. صحّح الخطأ (أو تراجع عن تعديلك) ثم حاول مرة أخرى.
 Best power efficiency	أفضل كفاءة للطاقة
 Balanced	متوازن
 Best performance	أفضل أداء
@@ -353,10 +362,7 @@ Ethernet	إيثرنت
 Wi-Fi	Wi-Fi
 Muted	الصوت مكتوم
 Mute	كتم
-Power mode · {}	وضع الطاقة · {}
-Power Mode	وضع الطاقة
 Sound output	إخراج الصوت
-No microphone found	لم يُعثر على ميكروفون
 No speakers found	لم يُعثر على مكبرات صوت
 On	تشغيل
 Off	إيقاف
@@ -615,6 +621,8 @@ Windows	Windows
 Your own	خاص بك
 Your own icon	أيقونتك الخاصة
 Choose	اختيار
+Match the maximized window	مطابقة النافذة المكبّرة
+The bar takes on its colour or blur, so the two look like one	يأخذ الشريط لونها أو تمويهها، فيبدوان قطعة واحدة
 Window menu	قائمة النوافذ
 Your open windows, beside the app's name	نوافذك المفتوحة، بجانب اسم التطبيق
 Search button	زر البحث
@@ -1104,9 +1112,6 @@ Your picture	صورتك
 Dongles need BatteryHub	أجهزة الدونجل تحتاج BatteryHub
 No level	لا مستوى
 No devices	لا توجد أجهزة
-Low	منخفض
-In use	قيد الاستخدام
-Device	جهاز
 Open BatteryHub	فتح BatteryHub
 No devices. {HUB_NOTE}	لا توجد أجهزة. {HUB_NOTE}
  (charging)	 (قيد الشحن)
@@ -1120,9 +1125,6 @@ Paused	متوقف مؤقتًا
 Memory {}% ({} of {} GB)	الذاكرة {}% ({} من {} GB)
 GPU {g}%	معالج الرسومات {g}%
 CPU {}%	المعالج {}%
-Up	رفع
-Free	متاحة
-System	النظام
 {} of {} GB	{} من {} GB
 999 KB/s	999 KB/s
 Preparing…	جارٍ التحضير…
@@ -1136,10 +1138,6 @@ Add symbols	أضف رموزًا
 Can't update	تعذر التحديث
 Set up	إعداد
 Offline	غير متصل
-Stale	قديمة
-Closed	مغلق
-Company	الشركة
-Market	السوق
 Stocks: add symbols in Settings	الأسهم: أضف رموزًا في الإعدادات
 {} · {} · {} · as of {}	{} · {} · {} · حتى {}
 Weekly	أسبوعي
@@ -1150,9 +1148,6 @@ Check Codex CLI sign-in or connection	تحقق من تسجيل دخول Codex CL
 No Claude usage available	لا يتوفر استخدام Claude
 Waiting for the next usage reading	بانتظار قراءة الاستخدام التالية
 Usage	الاستخدام
-Provider	المزوّد
-Status	الحالة
-No data	لا بيانات
 Week	أسبوع
 Usage window {}	فترة الاستخدام {}
 used so far	مستخدم حتى الآن
@@ -1175,7 +1170,6 @@ Thunderstorm	عاصفة رعدية
 Set city	تعيين المدينة
 City not found	لم يُعثر على المدينة
 No city	لا مدينة
-High / low	العظمى / الصغرى
 High {}, low {}	العظمى {}، الصغرى {}
 Waiting for the weather…	بانتظار الطقس…
 Open the forecast	فتح توقعات الطقس
@@ -1229,3 +1223,46 @@ Menus	القوائم
 Match the dock	مطابقة الشريط
 This one looks like the dock's glass again	يعود هذا ليبدو مثل زجاج الشريط
 Match	مطابقة
+Now	الآن
+Feels like	محسوسة
+Chance of rain	احتمال المطر
+Wind	الرياح
+Humidity	الرطوبة
+High	العظمى
+Low	الصغرى
+Sunrise	شروق الشمس
+Sunset	غروب الشمس
+Second screen	الشاشة الثانية
+{} of 4 bars	{} من 4 أشرطة
+Wi-Fi is off.	Wi-Fi متوقف.
+No Wi-Fi on this PC.	لا يوجد Wi-Fi في هذا الكمبيوتر.
+Windows needs location on to list networks.	يحتاج Windows إلى تشغيل الموقع لعرض الشبكات.
+Allow location	السماح بالموقع
+Known networks	الشبكات المعروفة
+Other networks	شبكات أخرى
+Connecting…	جارٍ الاتصال…
+Didn't connect. Click to try again.	لم يتم الاتصال. انقر للمحاولة مرة أخرى.
+Password needed	يلزم كلمة مرور
+Open, no password	مفتوحة، بلا كلمة مرور
+No networks found.	لم يتم العثور على شبكات.
+Bluetooth is off.	Bluetooth متوقف.
+No Bluetooth on this PC.	لا يوجد Bluetooth في هذا الكمبيوتر.
+Working…	جارٍ العمل…
+Click to connect	انقر للاتصال
+Connects when you turn it on	يتصل عند تشغيله
+No paired devices.	لا توجد أجهزة مقترنة.
+Add a device	إضافة جهاز
+Windows offers no power modes here.	لا يوفر Windows أوضاع طاقة هنا.
+Energy saver	موفر الطاقة
+PC screen only	شاشة الكمبيوتر فقط
+Duplicate	تكرار
+Extend	توسيع
+Second screen only	الشاشة الثانية فقط
+Cast to a TV	البث إلى تلفزيون
+Another player	مشغل آخر
+Previous track	المقطع السابق
+Next track	المقطع التالي
+Place in the song	الموضع في الأغنية
+Password	كلمة المرور
+Press Enter to join	اضغط Enter للانضمام
+The menu key shows more	مفتاح القائمة يعرض المزيد

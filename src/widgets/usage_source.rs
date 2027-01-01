@@ -60,6 +60,13 @@ pub(super) fn unix_now() -> u64 {
 }
 
 impl Provider {
+    fn widget(self) -> super::WidgetId {
+        match self {
+            Self::Codex => super::WidgetId::CodexUsage,
+            Self::Claude => super::WidgetId::ClaudeUsage,
+        }
+    }
+
     pub fn subscribe(self) -> Arc<Shared> {
         let source = match self {
             Self::Codex => &CODEX,
@@ -89,13 +96,13 @@ fn watch(provider: Provider, interest: Weak<Shared>) {
     let mut told = 0;
     let mut asked = ClaudeAsked::default();
     while interest.strong_count() > 0 {
-        if Instant::now() >= next && super::dock_shown() {
+        if Instant::now() >= next && super::seen(provider.widget()) {
             let result = match provider {
                 Provider::Codex => read_codex(&interest),
                 Provider::Claude => read_claude(&mut asked),
             };
             let Some(shared) = interest.upgrade() else { return };
-            if !super::dock_shown() {
+            if !super::seen(provider.widget()) {
                 drop(shared);
                 std::thread::sleep(Duration::from_secs(1));
                 continue;
@@ -351,7 +358,7 @@ fn read_rpc(output: &mut impl BufRead, id: u64) -> Option<Value> {
 }
 
 fn wait_for_reply(receive: Receiver<Option<Snapshot>>, deadline: Instant, interest: &Weak<Shared>) -> Option<Snapshot> {
-    while interest.strong_count() > 0 && super::dock_shown() {
+    while interest.strong_count() > 0 && super::seen(super::WidgetId::CodexUsage) {
         let remaining = deadline.checked_duration_since(Instant::now())?;
         match receive.recv_timeout(remaining.min(Duration::from_millis(100))) {
             Ok(result) => return result,

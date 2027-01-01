@@ -224,6 +224,7 @@ Click to see why	Klicken, um den Grund zu sehen
 Board	Board
 Flyouts	Flyouts
 Tiles	Kacheln
+Soft	Weich
 Settings changed elsewhere. Reloaded the file. Please repeat your change.	Die Einstellungen wurden anderswo geändert. Die Datei wurde neu geladen. Bitte wiederholen Sie Ihre Änderung.
 Not Another Dock couldn't save the settings.\n\n{}\n{error}	Not Another Dock konnte die Einstellungen nicht speichern.\n\n{}\n{error}
 Auto-hide dock	Dock automatisch ausblenden
@@ -332,6 +333,14 @@ the download is too big	der Download ist zu groß
 {minutes}m ago	vor {minutes} Min.
 {}h ago	vor {} Std.
 {}d ago	vor {} T.
+Now	Jetzt
+{} now	{} jetzt
+{} recently	{} vor Kurzem
+Reading saved {} ago	Wert vor {} gespeichert
+{}m	{} Min.
+{}h {}m	{} Std. {} Min.
+{}d {}h	{} T. {} Std.
+config.json has a mistake in it, so the change wasn't saved over it. Fix the mistake (or undo your edit) and try again.	config.json enthält einen Fehler, daher wurde die Änderung nicht gespeichert. Beheben Sie den Fehler (oder machen Sie Ihre Bearbeitung rückgängig) und versuchen Sie es erneut.
 Best power efficiency	Beste Energieeffizienz
 Balanced	Ausbalanciert
 Best performance	Beste Leistung
@@ -353,10 +362,7 @@ Ethernet	Ethernet
 Wi-Fi	WLAN
 Muted	Stumm
 Mute	Stumm
-Power mode · {}	Energiemodus · {}
-Power Mode	Energiemodus
 Sound output	Soundausgabe
-No microphone found	Kein Mikrofon gefunden
 No speakers found	Keine Lautsprecher gefunden
 On	Ein
 Off	Aus
@@ -615,6 +621,8 @@ Windows	Windows
 Your own	Eigenes
 Your own icon	Eigenes Symbol
 Choose	Auswählen
+Match the maximized window	An maximiertes Fenster anpassen
+The bar takes on its colour or blur, so the two look like one	Die Leiste übernimmt dessen Farbe oder Unschärfe, sodass beide wie eins wirken
 Window menu	Fenstermenü
 Your open windows, beside the app's name	Ihre offenen Fenster neben dem App-Namen
 Search button	Suchschaltfläche
@@ -1104,9 +1112,6 @@ Your picture	Ihr Bild
 Dongles need BatteryHub	Dongle-Geräte brauchen BatteryHub
 No level	Kein Ladestand
 No devices	Keine Geräte
-Low	Niedrig
-In use	In Verwendung
-Device	Gerät
 Open BatteryHub	BatteryHub öffnen
 No devices. {HUB_NOTE}	Keine Geräte. {HUB_NOTE}
  (charging)	 (wird geladen)
@@ -1120,9 +1125,6 @@ Paused	Angehalten
 Memory {}% ({} of {} GB)	Speicher {} % ({} von {} GB)
 GPU {g}%	GPU {g} %
 CPU {}%	CPU {} %
-Up	Senden
-Free	Frei
-System	System
 {} of {} GB	{} von {} GB
 999 KB/s	999 KB/s
 Preparing…	Wird vorbereitet…
@@ -1136,10 +1138,6 @@ Add symbols	Symbole hinzufügen
 Can't update	Keine Aktualisierung
 Set up	Einrichten
 Offline	Offline
-Stale	Veraltet
-Closed	Geschlossen
-Company	Unternehmen
-Market	Markt
 Stocks: add symbols in Settings	Aktien: Symbole in den Einstellungen hinzufügen
 {} · {} · {} · as of {}	{} · {} · {} · Stand {}
 Weekly	Woche
@@ -1150,9 +1148,6 @@ Check Codex CLI sign-in or connection	Codex-CLI-Anmeldung oder Verbindung prüfe
 No Claude usage available	Keine Claude-Nutzung verfügbar
 Waiting for the next usage reading	Warten auf den nächsten Wert
 Usage	Nutzung
-Provider	Anbieter
-Status	Status
-No data	Keine Daten
 Week	Woche
 Usage window {}	Nutzungszeitraum {}
 used so far	bisher genutzt
@@ -1175,7 +1170,6 @@ Thunderstorm	Gewitter
 Set city	Stadt festlegen
 City not found	Stadt nicht gefunden
 No city	Keine Stadt
-High / low	Höchst / Tiefst
 High {}, low {}	Höchst {}, Tiefst {}
 Waiting for the weather…	Warten auf das Wetter…
 Open the forecast	Vorhersage öffnen
@@ -1229,3 +1223,46 @@ Menus	Menüs
 Match the dock	An das Dock angleichen
 This one looks like the dock's glass again	Sieht wieder aus wie das Glas des Docks
 Match	Angleichen
+Now	Jetzt
+Feels like	Gefühlt
+Chance of rain	Regenrisiko
+Wind	Wind
+Humidity	Luftfeuchtigkeit
+High	Höchstwert
+Low	Tiefstwert
+Sunrise	Sonnenaufgang
+Sunset	Sonnenuntergang
+Second screen	Zweiter Bildschirm
+{} of 4 bars	{} von 4 Balken
+Wi-Fi is off.	WLAN ist aus.
+No Wi-Fi on this PC.	Dieser PC hat kein WLAN.
+Windows needs location on to list networks.	Windows zeigt Netzwerke nur mit aktiviertem Standort.
+Allow location	Standort erlauben
+Known networks	Bekannte Netzwerke
+Other networks	Andere Netzwerke
+Connecting…	Verbindung wird hergestellt …
+Didn't connect. Click to try again.	Nicht verbunden. Zum Wiederholen klicken.
+Password needed	Kennwort erforderlich
+Open, no password	Offen, ohne Kennwort
+No networks found.	Keine Netzwerke gefunden.
+Bluetooth is off.	Bluetooth ist aus.
+No Bluetooth on this PC.	Dieser PC hat kein Bluetooth.
+Working…	Wird ausgeführt …
+Click to connect	Zum Verbinden klicken
+Connects when you turn it on	Verbindet sich beim Einschalten
+No paired devices.	Keine gekoppelten Geräte.
+Add a device	Gerät hinzufügen
+Windows offers no power modes here.	Windows bietet hier keine Energiemodi.
+Energy saver	Energiesparmodus
+PC screen only	Nur PC-Bildschirm
+Duplicate	Duplizieren
+Extend	Erweitern
+Second screen only	Nur zweiter Bildschirm
+Cast to a TV	Auf Fernseher übertragen
+Another player	Anderer Player
+Previous track	Vorheriger Titel
+Next track	Nächster Titel
+Place in the song	Position im Titel
+Password	Kennwort
+Press Enter to join	Zum Verbinden Enter drücken
+The menu key shows more	Die Menütaste zeigt mehr

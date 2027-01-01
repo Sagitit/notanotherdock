@@ -13,9 +13,9 @@ pub const PAST: f32 = 12.0;
 /// Between a pill's edge and words.
 const SIDE: f32 = 9.0;
 
-const TRACK: f32 = 0.17;
+pub(super) const TRACK: f32 = 0.17;
 const GREEN: Rgb = (0.20, 0.72, 0.36);
-const RED: Rgb = (1.0, 0.27, 0.23);
+pub(super) const RED: Rgb = (1.0, 0.27, 0.23);
 
 pub fn is(look: Look) -> bool {
     matches!(look, Look::Soft | Look::SoftGlass)
@@ -39,7 +39,7 @@ pub fn natural(chips: &[Chip], whole: &[f32], pad: f32, gap: f32) -> f32 {
     2.0 * pad + whole[..n].iter().sum::<f32>() + gap * n.saturating_sub(1) as f32
 }
 
-fn short(s: Symbol) -> &'static str {
+pub(super) fn short(s: Symbol) -> &'static str {
     match s {
         Symbol::Processor => "CPU",
         Symbol::Memory => "MEM",
@@ -157,7 +157,7 @@ fn steps(v: f32) -> (f32, f32) {
 impl Pen<'_> {
     /// Part of a circle, from `from` on clockwise for `sweep` (both in turns, 0 at the top).
     #[allow(clippy::too_many_arguments)]
-    fn arc(&self, x: f32, y: f32, radius: f32, width: f32, from: f32, sweep: f32, c: Rgb, a: f32) -> Result<()> {
+    pub(super) fn arc(&self, x: f32, y: f32, radius: f32, width: f32, from: f32, sweep: f32, c: Rgb, a: f32) -> Result<()> {
         let sweep = sweep.clamp(0.0, 1.0);
         if sweep >= 0.999 {
             unsafe { self.ctx.DrawEllipse(&D2D1_ELLIPSE { point: self.at(x, y), radiusX: radius * self.s, radiusY: radius * self.s }, &self.brush(c, a)?, width * self.s, None) };
@@ -595,12 +595,21 @@ pub(super) fn chip(s: &Sheet, look: Look, c: &Chip, at: &Place, ease: &mut dyn F
     }
 }
 
+/// The sky a pill stands on, deep enough for white words down to its foot.
+pub(super) fn sky_ground(code: u32, day: bool) -> (Rgb, Rgb) {
+    let (top, bottom) = sky(code, day);
+    (darker(top, 0.88), darker(bottom, if day { 0.70 } else { 1.0 }))
+}
+
 /// What's under them all: the sky, and a line between two stocks.
 pub(super) fn under(s: &Sheet, look: Look, chips: &[Chip], pill: D2D_RECT_F, between: &[f32]) -> Result<()> {
     if let (Look::Soft, [Chip::Weather { code, day, .. }]) = (look, chips) {
-        // (Deep enough for white words down to its foot.)
-        let (top, bottom) = sky(*code, *day);
-        s.shade(rect(pill.left - PAST, pill.top, pill.right + PAST, pill.bottom), 0.0, darker(top, 0.88), darker(bottom, if *day { 0.70 } else { 1.0 }), false)?;
+        let (top, bottom) = sky_ground(*code, *day);
+        s.shade(rect(pill.left - PAST, pill.top, pill.right + PAST, pill.bottom), 0.0, top, bottom, false)?;
+        s.motion(*code, *day, pill, 0.0, false)?;
+    }
+    if let (Look::SoftGlass, [Chip::Weather { code, day, .. }]) = (look, chips) {
+        s.motion(*code, *day, pill, 0.0, !s.dark())?;
     }
     if matches!(chips.first(), Some(Chip::Quote { .. })) {
         let mid = (pill.top + pill.bottom) / 2.0;

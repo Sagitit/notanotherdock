@@ -260,8 +260,8 @@ impl Dock {
         };
         let mut order: Vec<_> = [true, false].into_iter().flat_map(|side| slots(side).into_iter().map(move |(_, w)| (side, Some(w.n)))).collect();
         if self.status.is_some() { order.push((false, None)); }
-        // (Liquid glass's widgets are as big as their glass.)
-        let edge = if self.cfg.dock_look().is_some_and(crate::cards::win::chips::soft) { 0.0 } else { (5.0 * widget_scale(&self.cfg, &m)).round() };
+        // (Liquid glass's widgets are as big as their glass, and so are all of them at the side.)
+        let edge = if self.cfg.layout.dock_edge.side() || self.cfg.dock_look().is_some_and(crate::cards::win::chips::soft) { 0.0 } else { (5.0 * widget_scale(&self.cfg, &m)).round() };
         let tile = Tile { edge, round: (neck.round - edge).max(0.0) };
         // What follows a value that is moving when it's tied can stay where it is once that
         // value stops, so the ties are left alone unless they have to change.

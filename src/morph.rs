@@ -115,6 +115,12 @@ impl Step {
         (between(self.alpha, shown), between(self.scale, moved), t >= 1.0)
     }
 
+    /// Turned round on its way out: from where it is now, back to solid and its full size.
+    fn back(&self, lasts: f32) -> Step {
+        let (alpha, scale) = self.now();
+        Step { since: None, lasts, alpha: (alpha, 1.0), scale: (scale, 1.0) }
+    }
+
     fn now(&self) -> (f32, f32) {
         let (alpha, scale, _) = self.at(self.since.map_or(0.0, |s| s.elapsed().as_secs_f32() * 1000.0));
         (alpha, scale)
@@ -282,8 +288,11 @@ pub enum How {
     Rise,
     /// A widget's panel: from a bit over half its size, a touch past it, and settled.
     Pop,
-    /// Quick settings: fades in, almost in place.
+    /// Fades in, almost in place.
     Quick,
+    /// The control center: springs out of the icon that was clicked, a touch past its size, and
+    /// shrinks back into it.
+    Bloom,
     /// The notification center: slides in from the edge of the screen.
     Center,
 }
@@ -292,6 +301,18 @@ pub enum How {
 const POP_MS: (u32, u32) = (320, 80);
 const QUICK_MS: (u32, u32) = (300, 200);
 const CENTER_MS: (u32, u32) = (380, 230);
+const BLOOM_AWAY_MS: u32 = 190;
+/// How big the control center is as it leaves its icon, and as it's gone back into it.
+const BLOOM_FROM: f32 = 0.72;
+const BLOOM_TO: f32 = 0.76;
+/// It's solid this soon (ms at normal speed), so that it's seen to grow rather than to fade in.
+const BLOOM_SOLID_MS: f32 = 95.0;
+
+/// The spring the control center opens on, and how long it takes to settle (ms).
+fn bloom_spring() -> &'static (Vec<(f32, f32)>, f32) {
+    static S: std::sync::OnceLock<(Vec<(f32, f32)>, f32)> = std::sync::OnceLock::new();
+    S.get_or_init(|| spring(0.76, 300.0))
+}
 const MENU_AWAY_MS: u32 = 120;
 const MENU_IN_MS: u32 = 150;
 /// A plain menu, drawn step by step: long enough to be seen.
@@ -435,7 +456,6 @@ impl Stage {
         self.frame = frame;
         self.panel = panel;
         self.window.set(hwnd.0 as isize);
-        self.lens_at();
         self.from = from;
         self.from_r = from_r;
         unsafe {
@@ -497,15 +517,6 @@ impl Stage {
     /// The panel moved or changed size inside the window, which stays put (screen pixels).
     pub fn set_panel(&mut self, panel: RECT) {
         self.panel = panel;
-        self.lens_at();
-    }
-
-    /// Where the panel rests in its window, for Liquid glass's lens.
-    fn lens_at(&self) {
-        let r = self.local(self.panel);
-        if self.window.get() != 0 {
-            crate::lens::panel_at(HWND(self.window.get() as *mut _), [r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32]);
-        }
     }
 
     /// Open, and done growing.
@@ -546,6 +557,8 @@ impl Stage {
     /// contents shifted by it for a moment, and here it goes with every glide. (The mouse still
     /// gets through to the bar and the dock, see [`Stage::hit_test`].)
     fn clip(&self, hwnd: HWND, r: Option<RECT>) {
+        // (Its glass follows only that part of the screen, though, hanging or not.)
+        crate::liquid::shows(hwnd, r);
         let r = r.filter(|_| !self.hang);
         if self.clipped.get() == r {
             return;
@@ -839,13 +852,14 @@ impl Stage {
             How::Pop => POP_MS,
             How::Quick => QUICK_MS,
             How::Center => CENTER_MS,
+            How::Bloom => (bloom_spring().1.round() as u32, BLOOM_AWAY_MS),
             How::Grow | How::Menu | How::Rise => (MENU_IN_MS, MENU_AWAY_MS),
         };
         let time = |v: u32| crate::motion::ms(v, crate::motion::Kind::Popup).max(1);
         // Pop-ups grow from the side of what was clicked.
         let above = self.panel.bottom <= self.from.top;
         // (A menu from the very spot: the point of it nearest what was clicked.)
-        let middle = if matches!(how, How::Menu | How::Rise) {
+        let middle = if matches!(how, How::Menu | How::Rise | How::Bloom) {
             let near = |a: i32, b: i32, low: i32, size: f32| ((a + b) as f32 / 2.0 - low as f32).clamp(0.0, size);
             let (from, panel) = (self.local(self.from), self.local(self.panel));
             v3(near(from.left, from.right, panel.left, width), near(from.top, from.bottom, panel.top, height), 0.0)
@@ -858,6 +872,7 @@ impl Stage {
             How::Rise if !still => 0.85,
             How::Pop if !still => 0.6,
             How::Quick if !still => 0.92,
+            How::Bloom if !still => if open { BLOOM_FROM } else { BLOOM_TO },
             _ => 1.0,
         };
         let fresh = self.jumped.replace(false) || !unsafe { IsWindowVisible(hwnd) }.as_bool();
@@ -865,7 +880,7 @@ impl Stage {
             let lasts = time(if open { STEP_IN_MS } else { STEP_AWAY_MS });
             return self.step_menu(hwnd, g, open, fresh, middle, small, lasts);
         }
-        crate::liquid::gliding(if open { 320 } else { 200 });
+        crate::liquid::gliding(if how == How::Bloom && open { time(coming) } else if open { 320 } else { 200 });
         self.stop_steps();
         if open {
             if fresh {
@@ -914,10 +929,14 @@ impl Stage {
             alpha.InsertExpressionKeyFrame(0.0, &start)?;
             if open {
                 // Pop: solid by 100 of its 320 ms.
-                alpha.InsertKeyFrame(match how { How::Pop if !still => 0.31, How::Center if !still => 0.02, _ => 1.0 }, 1.0)?;
+                alpha.InsertKeyFrame(match how { How::Pop if !still => 0.31, How::Center if !still => 0.02, How::Bloom if !still => BLOOM_SOLID_MS / coming as f32, _ => 1.0 }, 1.0)?;
             } else {
                 if how == How::Center && !still {
                     alpha.InsertExpressionKeyFrame(0.98, &start)?;
+                }
+                // (Seen to set off before it goes.)
+                if how == How::Bloom && !still {
+                    alpha.InsertExpressionKeyFrame(0.2, &start)?;
                 }
                 alpha.InsertKeyFrame(1.0, 0.0)?;
             }
@@ -930,12 +949,30 @@ impl Stage {
                 grow.SetDuration(ms(lasts))?;
                 g.panel.StartAnimation(&HSTRING::from(SCALE), &grow)?;
             }
+            if open && how == How::Bloom && !still {
+                // (From wherever it is: opened again while it goes, it turns round.)
+                let grow = c.CreateVector3KeyFrameAnimation()?;
+                let linear = c.CreateLinearEasingFunction()?;
+                grow.InsertExpressionKeyFrame(0.0, &start)?;
+                for &(t, x) in bloom_spring().0.iter().skip(1) {
+                    grow.InsertExpressionKeyFrameWithEasingFunction(t, &HSTRING::from(format!("this.StartingValue + (Vector3(1, 1, 1) - this.StartingValue) * {x:.5}")), &linear)?;
+                }
+                grow.SetDuration(ms(lasts))?;
+                g.panel.StartAnimation(&HSTRING::from(SCALE), &grow)?;
+            }
             if open && matches!(how, How::Menu | How::Rise | How::Quick) && !still {
                 let grow = c.CreateVector3KeyFrameAnimation()?;
                 grow.InsertExpressionKeyFrame(0.0, &start)?;
                 grow.InsertKeyFrameWithEasingFunction(1.0, v3(1.0, 1.0, 1.0), &out_ease)?;
                 grow.SetDuration(ms(if how == How::Quick { time(175) } else { lasts }))?;
                 g.panel.StartAnimation(&HSTRING::from(SCALE), &grow)?;
+            }
+            if !open && how == How::Bloom && !still {
+                let back = c.CreateVector3KeyFrameAnimation()?;
+                back.InsertExpressionKeyFrame(0.0, &start)?;
+                back.InsertKeyFrameWithEasingFunction(1.0, v3(small, small, 1.0), &ease(0.3, 0.1, 0.8, 0.7)?)?;
+                back.SetDuration(ms(lasts))?;
+                g.panel.StartAnimation(&HSTRING::from(SCALE), &back)?;
             }
             if !open && how == How::Rise && !still {
                 let back = c.CreateVector3KeyFrameAnimation()?;
@@ -1117,7 +1154,12 @@ impl Stage {
         unsafe { SetTimer(hwnd, TIMER_SETTLE, (lasts as u32).max(open_ms()) + 20, None) };
         let run = || -> Result<()> {
             if going {
-                self.appear(c, g, 1.0, 1.0)?;
+                match self.step.get() {
+                    // A menu still on its way out is the one that comes back: left to itself, it
+                    // would take the next one's contents (shut down?) out of sight with it.
+                    Some(step) => self.step.set(Some(step.back(crate::motion::ms(STEP_IN_MS, crate::motion::Kind::Popup).max(1) as f32))),
+                    None => self.appear(c, g, 1.0, 1.0)?,
+                }
             }
             if lasts <= 0.0 {
                 return Ok(());
@@ -1349,6 +1391,20 @@ mod tests {
         // Firm enough not to wobble: never past the end.
         let (frames, _) = spring(1.0, 300.0);
         assert!(frames.iter().all(|f| f.1 <= 1.0001));
+    }
+
+    #[test]
+    fn a_menu_followed_on_its_way_out_ends_up_solid() {
+        let ago = |ms: u64| Some(Instant::now() - std::time::Duration::from_millis(ms));
+        // Just picked from, halfway out, and all but gone.
+        for since in [None, ago(100), ago(170)] {
+            let leaving = Step { since, lasts: 180.0, alpha: (1.0, 0.0), scale: (1.0, 0.8) };
+            let back = leaving.back(220.0);
+            let (alpha, scale, _) = back.at(0.0);
+            let was = leaving.now();
+            assert!((alpha - was.0).abs() < 0.1 && (scale - was.1).abs() < 0.05, "no jump");
+            assert_eq!(back.at(220.0), (1.0, 1.0, true));
+        }
     }
 
     #[test]
