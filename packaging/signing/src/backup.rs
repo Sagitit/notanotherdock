@@ -188,7 +188,11 @@ pub(super) fn restore(vault: &Path, copy: &Path, public: &str, password: &[u8]) 
     let raw = read_backup(copy, password, public)?;
     fs::create_dir_all(vault.parent().ok_or("Missing key directory")?)?;
     create(vault, &wrap(&raw, password)?)?;
-    unlock(vault, password, public)?;
+    // A vault that fails its check was written just now, and the copy still holds the key.
+    if let Err(e) = unlock(vault, password, public) {
+        let _ = fs::remove_file(vault);
+        return Err(e);
+    }
     Ok(())
 }
 
@@ -265,7 +269,11 @@ pub(super) fn run(action: &str, path: &Path, vault: &Path) -> Result<()> {
             let (raw, password) = ask_with(vault)?;
             create(path, &seal(&raw, password.as_bytes())?)?;
             drop(raw);
-            read_backup(path, password.as_bytes(), PUBLIC)?;
+            // A copy that fails its check was written just now, so it does not stay.
+            if let Err(e) = read_backup(path, password.as_bytes(), PUBLIC) {
+                let _ = fs::remove_file(path);
+                return Err(e);
+            }
             println!("Saved and verified. The copy opens with the signing passphrase.");
         }
         _ => {

@@ -60,8 +60,12 @@ fn dpapi(bytes: &mut [u8], protect: bool) -> Result<Zeroizing<Vec<u8>>> {
 
 fn create(path: &Path, data: &[u8]) -> Result<()> {
     let mut file = File::create_new(path)?;
-    file.write_all(data)?;
-    file.sync_all()?;
+    // A file that could not be written in full was made just now, so it goes again.
+    if let Err(e) = file.write_all(data).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(e.into());
+    }
     Ok(())
 }
 
