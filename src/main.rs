@@ -1101,6 +1101,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 wallpapers::screens_changed();
                 scene_look(hwnd);
             }
+            tiles::colours_changed();
             // "Text size", "Transparency effects" or a contrast theme.
             access::refresh();
             // A wallpaper slideshow sends these every few minutes (the new picture, then the

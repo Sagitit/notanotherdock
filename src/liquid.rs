@@ -327,6 +327,10 @@ struct Feed {
     blend_until: Option<std::time::Instant>,
     /// What's behind each piece of glass, by window (see `Probe`).
     probes: std::collections::HashMap<isize, Probe>,
+    /// How bright the display is where a pop-up may be about to open, and how many frames there
+    /// have been (to tell whether that's still so).
+    glimpse: std::cell::RefCell<Glimpse>,
+    frames: u64,
     /// The display's top-left corner on screen (capture pixels start there).
     origin: POINT,
     /// The display's area on screen.
@@ -973,6 +977,7 @@ pub fn on_message(hwnd: HWND) {
         }
         f.touched(&frame);
         f.last = Some(frame);
+        f.frames += 1;
         // The kept frame now comes from the current pool: the one from before the pause can go.
         if let Some(old) = f.retired.take() {
             let _ = old.Close();
@@ -982,6 +987,7 @@ pub fn on_message(hwnd: HWND) {
         // (The wallpaper is still being read, or the first frame isn't here.)
         return;
     }
+    f.look_ahead();
     let changed = f.probe();
     let dock = f.hwnd;
     f.fresh |= f.ready() && changed.contains(&dock);
@@ -1022,6 +1028,154 @@ fn wall_pixels(p: &crate::mica::Picture, monitor: RECT, r: RECT) -> Vec<u8> {
     seen
 }
 
+/// A few rows of a display's picture, fetched while the pointer is on the dock or the bar: what
+/// opens from there asks how pale it is behind it, and then never waits for the graphics card.
+#[derive(Default)]
+struct Glimpse {
+    /// Where the rows are copied to, and its size.
+    rows: Option<(ID3D11Texture2D, (u32, u32))>,
+    /// On their way, of this frame.
+    asked: Option<u64>,
+    seen: Option<Seen>,
+    /// Something may open until then.
+    until: Option<std::time::Instant>,
+}
+
+struct Seen {
+    pixels: Vec<u8>,
+    /// In pixels.
+    wide: usize,
+    frame: u64,
+    at: std::time::Instant,
+}
+
+/// One row of this many.
+const ROW_EVERY: u32 = 16;
+/// How old the rows may be once the screen has changed since, and how soon they're fetched again.
+const GLIMPSE_KEEPS: std::time::Duration = std::time::Duration::from_millis(250);
+const GLIMPSE_AGAIN: std::time::Duration = std::time::Duration::from_millis(100);
+/// How long after the pointer last moved there something may still open.
+const EXPECTED: std::time::Duration = std::time::Duration::from_secs(10);
+
+impl Seen {
+    fn holds(&self, frames: u64, now: std::time::Instant) -> bool {
+        self.frame == frames || now.saturating_duration_since(self.at) < GLIMPSE_KEEPS
+    }
+
+    /// The mean brightness of `area` (display pixels). None if too little of it was fetched.
+    fn brightness(&self, area: RECT) -> Option<f32> {
+        let rows = self.pixels.len() / (self.wide * 4).max(1);
+        let (left, right) = ((area.left.max(0) as usize).min(self.wide), (area.right.max(0) as usize).min(self.wide));
+        let inside: Vec<usize> = (0..rows).filter(|&i| (area.top..area.bottom).contains(&row_at(i as u32))).collect();
+        if inside.len() < 4 || right < left + 8 {
+            return None;
+        }
+        let pixels: Vec<u8> = inside.iter().flat_map(|i| &self.pixels[(i * self.wide + left) * 4..(i * self.wide + right) * 4]).copied().collect();
+        crate::lens::brightness(&pixels)
+    }
+}
+
+/// How far down the display row `i` is.
+fn row_at(i: u32) -> i32 {
+    (i * ROW_EVERY + ROW_EVERY / 2) as i32
+}
+
+impl Glimpse {
+    fn ask(&mut self, device: &ID3D11Device, screen: &ID3D11Texture2D, frame: u64) -> Result<()> {
+        unsafe {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            screen.GetDesc(&mut desc);
+            let (w, rows) = (desc.Width, (desc.Height / ROW_EVERY).max(1));
+            if self.rows.as_ref().is_none_or(|r| r.1 != (w, rows)) {
+                let desc = D3D11_TEXTURE2D_DESC { Height: rows, MipLevels: 1, ArraySize: 1, Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..desc };
+                let mut t = None;
+                device.CreateTexture2D(&desc, None, Some(&mut t))?;
+                self.rows = Some((t.ok_or_else(|| Error::from(E_FAIL))?, (w, rows)));
+            }
+            let Some((to, _)) = &self.rows else { return Ok(()) };
+            let ctx = device.GetImmediateContext()?;
+            for i in 0..rows {
+                let y = (row_at(i) as u32).min(desc.Height - 1);
+                let part = D3D11_BOX { left: 0, top: y, front: 0, right: w, bottom: y + 1, back: 1 };
+                ctx.CopySubresourceRegion(to, 0, 0, i, 0, screen, 0, Some(&part));
+            }
+            ctx.Flush();
+        }
+        self.asked = Some(frame);
+        Ok(())
+    }
+
+    /// Takes the rows if they're here by now.
+    fn collect(&mut self, device: &ID3D11Device) {
+        let (Some(frame), Some((rows, (w, h)))) = (self.asked, &self.rows) else { return };
+        let (wide, mut map) = (*w as usize, D3D11_MAPPED_SUBRESOURCE::default());
+        unsafe {
+            let Ok(ctx) = device.GetImmediateContext() else { return };
+            match ctx.Map(rows, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32, Some(&mut map)) {
+                Ok(()) => {}
+                Err(e) if e.code() == windows::Win32::Graphics::Dxgi::DXGI_ERROR_WAS_STILL_DRAWING => return,
+                Err(_) => {
+                    (self.asked, self.rows) = (None, None);
+                    return;
+                }
+            }
+            let mut pixels = self.seen.take().map(|s| s.pixels).unwrap_or_default();
+            pixels.clear();
+            for y in 0..*h as usize {
+                pixels.extend_from_slice(std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), wide * 4));
+            }
+            ctx.Unmap(rows, 0);
+            self.seen = Some(Seen { pixels, wide, frame, at: std::time::Instant::now() });
+        }
+        self.asked = None;
+    }
+}
+
+impl Feed {
+    /// Keeps the glimpse up to date for as long as something may open.
+    fn look_ahead(&self) {
+        let now = std::time::Instant::now();
+        let mut g = self.glimpse.borrow_mut();
+        if self.wall.is_some() || g.until.is_none_or(|until| now >= until) {
+            return;
+        }
+        let Some(device) = D3D_DEVICE.with(|d| d.borrow().clone()) else { return };
+        g.collect(&device);
+        let old = g.seen.as_ref().is_none_or(|s| s.frame != self.frames && now.saturating_duration_since(s.at) >= GLIMPSE_AGAIN);
+        if old && g.asked.is_none() && let Some(screen) = screen_texture(self, &device) && g.ask(&device, &screen, self.frames).is_err() {
+            g.rows = None;
+        }
+    }
+}
+
+/// The pointer is on the dock or the bar of display `monitor`: something may open there soon.
+pub fn expect(monitor: RECT) {
+    FEEDS.with(|all| {
+        for f in all.borrow().iter().filter_map(|f| f.try_borrow().ok()).filter(|f| f.monitor == monitor) {
+            f.glimpse.borrow_mut().until = Some(std::time::Instant::now() + EXPECTED);
+            f.look_ahead();
+        }
+    });
+}
+
+#[test]
+fn a_glimpse_tells_how_pale_it_is_where_something_opens() {
+    // 64 x 160 pixels, ten rows of them: the right half white.
+    let wide = 64;
+    let pixels: Vec<u8> = (0..10 * wide).flat_map(|i| [if i % wide >= 32 { 255 } else { 0 }; 4]).collect();
+    let now = std::time::Instant::now();
+    let seen = Seen { pixels, wide, frame: 7, at: now };
+    let at = |left, top, right, bottom| seen.brightness(RECT { left, top, right, bottom });
+    assert!(at(0, 0, 32, 160).unwrap() < 0.01);
+    assert!(at(32, 0, 64, 160).unwrap() > 0.99);
+    assert!((at(0, 0, 64, 160).unwrap() - 0.5).abs() < 0.01);
+    assert!((at(-50, -50, 900, 900).unwrap() - 0.5).abs() < 0.01, "past the display's edges");
+    assert!(at(0, 0, 64, 40).is_none(), "too few rows to go by");
+    // Nothing on the screen has changed since: as good as new. Otherwise only for a moment.
+    let later = now + std::time::Duration::from_secs(5);
+    assert!(seen.holds(7, later) && !seen.holds(8, later) && seen.holds(8, now + GLIMPSE_AGAIN));
+}
+
 /// How bright what's on the screen is at `r` (screen pixels), 0 to 1: looked at once, for a
 /// pop-up about to open there. None without Liquid glass's copy of that display.
 pub fn brightness(r: RECT) -> Option<f32> {
@@ -1042,9 +1196,15 @@ pub fn brightness(r: RECT) -> Option<f32> {
             if area.right - area.left < 8 || area.bottom - area.top < 8 {
                 return None;
             }
+            let mut glimpse = f.glimpse.borrow_mut();
+            glimpse.collect(&device);
+            let now = std::time::Instant::now();
+            if let Some(b) = glimpse.seen.as_ref().filter(|s| s.holds(f.frames, now)).and_then(|s| s.brightness(area)) {
+                return Some(b);
+            }
             let mut probe = Probe { area, ..Default::default() };
             probe.ask(&device, &screen).ok()?;
-            // (Waited for: once, as something opens.)
+            // (Opened without the pointer, or from elsewhere. Waited for: once, as it opens.)
             crate::lens::brightness(&probe.read(&device, true).ok()?)
         })
     })
@@ -1186,6 +1346,8 @@ impl Liquid {
                 fresh: false,
                 blend_until: None,
                 probes: Default::default(),
+                glimpse: Default::default(),
+                frames: 0,
                 origin: POINT { x: mi.rcMonitor.left, y: mi.rcMonitor.top },
                 monitor: mi.rcMonitor,
                 wall: shown.then(|| Wall::new(mi.rcMonitor, hwnd.0 as isize)),
@@ -1247,6 +1409,7 @@ impl Liquid {
             f.fresh = false;
             f.blend_until = None;
             f.probes.clear();
+            *f.glimpse.borrow_mut() = Glimpse::default();
             f.session = None;
             if let Some(old) = f.retired.take() {
                 let _ = old.Close();
@@ -1258,9 +1421,14 @@ impl Liquid {
             crate::health::log(&format!("liquid glass: an old copy couldn't be cleared: {}", e.message()));
         }
         self.drawn.set(None);
-        // (A top bar on another display goes on with that display's copy.)
+        // (What's open on another display goes on with that display's copy.)
         let monitor = self.feed.try_borrow().ok().map(|f| f.monitor);
-        AREAS.with(|a| a.borrow().values().filter(|a| a.part != Part::TopBar || monitor.is_none_or(|m| a.is_on(m))).for_each(|a| a.wipe()));
+        let feeds = displays_fed();
+        let goes = |a: &Area| monitor.is_none_or(|m| match a.part {
+            Part::TopBar => a.is_on(m),
+            _ => !a.visible() || a.rects().is_none_or(|(_, shown)| copied_from(shown, m, &feeds)),
+        });
+        AREAS.with(|a| a.borrow().values().filter(|a| goes(a)).for_each(|a| a.wipe()));
     }
 
     /// A new frame pool and capture session in place of the paused ones. The old pool is kept
@@ -1657,9 +1825,38 @@ fn start_session(pool: &Direct3D11CaptureFramePool, item: &GraphicsCaptureItem) 
     Ok(session)
 }
 
-/// A pop-up showing liquid glass is open or about to open (it needs the capture running).
-pub fn popups_showing() -> bool {
-    AREAS.with(|a| a.borrow().values().filter(|a| a.part != Part::TopBar).any(|a| a.wanted.get() || unsafe { IsWindowVisible(a.hwnd) }.as_bool()))
+/// A pop-up showing liquid glass is open on display `monitor`, or about to open somewhere (it needs
+/// that display's capture running).
+pub fn popups_showing(monitor: RECT) -> bool {
+    let feeds = displays_fed();
+    AREAS.with(|a| a.borrow().values().filter(|a| a.part != Part::TopBar).any(|a| a.wanted.get() || a.visible() && a.rects().is_none_or(|(_, shown)| copied_from(shown, monitor, &feeds))))
+}
+
+/// The displays with a dock that copies them.
+fn displays_fed() -> Vec<RECT> {
+    FEEDS.with(|f| f.borrow().iter().filter_map(|f| f.try_borrow().ok().map(|f| f.monitor)).collect())
+}
+
+/// Whether glass that shows at `shown` is drawn from the copy of `monitor`: it reaches onto that
+/// display, or onto none of those that are copied (`feeds`), when any of them will do.
+fn copied_from(shown: RECT, monitor: RECT, feeds: &[RECT]) -> bool {
+    overlap(&shown, &monitor) || !feeds.iter().any(|f| overlap(&shown, f))
+}
+
+#[test]
+fn only_the_displays_under_a_panel_are_copied_for_it() {
+    let at = |left, top, right, bottom| RECT { left, top, right, bottom };
+    let (one, two) = (at(0, 0, 2560, 1440), at(2560, 0, 3640, 1920));
+    let feeds = [one, two];
+    let menu = at(100, 900, 400, 1380);
+    assert!(copied_from(menu, one, &feeds));
+    assert!(!copied_from(menu, two, &feeds), "a menu on the first display keeps the second one's copy running");
+    // Across the edge between them, each is needed.
+    let across = at(2400, 100, 2700, 500);
+    assert!(copied_from(across, one, &feeds) && copied_from(across, two, &feeds));
+    // On a display without a dock, any copy will do: none may stop.
+    let third = at(-1920, 0, -1500, 400);
+    assert!(copied_from(third, one, &feeds) && copied_from(third, two, &feeds));
 }
 
 fn factory_interop() -> Result<IGraphicsCaptureItemInterop> {

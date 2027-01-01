@@ -344,7 +344,7 @@ pub struct Item {
     appear: f32,
 }
 
-#[derive(Default, Clone, PartialEq)]
+#[derive(Default, Clone)]
 struct Layout {
     centers: Vec<f32>,
     scales: Vec<f32>,
@@ -358,13 +358,27 @@ struct Layout {
     right: f32,
     /// Right edge of everything, the status island included.
     outer_right: f32,
-    /// Each widget's left edge, in the order of `Dock::widgets`.
+    /// Each widget's left edge, in the order of `Dock::widgets` (NaN: no room for it).
     widget_left: Vec<f32>,
     /// Left edge of everything (the apps' plate's left edge when there are no widgets left of it).
     outer_left: f32,
 }
 
 impl Layout {
+    /// Everything is where it is in `other`. (A widget that's left out of both counts as the same,
+    /// which NaN by itself never does.)
+    fn same(&self, other: &Layout) -> bool {
+        let Layout { centers, scales, sep_x, bin_sep_x, status_left, left, right, outer_right, widget_left, outer_left } = self;
+        *centers == other.centers
+            && *scales == other.scales
+            && *sep_x == other.sep_x
+            && *bin_sep_x == other.bin_sep_x
+            && (*status_left, *left, *right) == (other.status_left, other.left, other.right)
+            && (*outer_left, *outer_right) == (other.outer_left, other.outer_right)
+            && widget_left.len() == other.widget_left.len()
+            && widget_left.iter().zip(&other.widget_left).all(|(a, b)| a == b || a.is_nan() && b.is_nan())
+    }
+
     fn plate_edges(&self, joined: bool) -> (f32, f32) {
         if joined { (self.outer_left, self.outer_right) } else { (self.left, self.right) }
     }
@@ -464,6 +478,8 @@ struct DockVisuals {
     built_edge: Option<config::Edge>,
     /// While the row moves, pointer changes retarget the glide instead of cutting it short.
     row_until: Option<std::time::Instant>,
+    /// Where the pointer was (along the dock) when the row was last laid out under it.
+    laid_for: Option<f32>,
     #[cfg(test)]
     region_updates: std::cell::Cell<usize>,
     /// The ends of the dock as last asked, and what's still held of where they were (left,
@@ -2564,6 +2580,7 @@ impl Dock {
 
     fn apply_after(&mut self, mouse: Option<f32>, delay: u32) {
         self.visibility.shrink_delay = 0;
+        self.visuals.laid_for = mouse;
         if delay > 0 {
             // The row may have grown while only the edge strip was showing.
             self.visuals.region_last.set(Some((self.layout.outer_left, self.layout.outer_right)));
@@ -2600,7 +2617,7 @@ impl Dock {
             self.visuals.row_until = mouse.map(|_| now + std::time::Duration::from_millis(return_ms(dur).into()));
         }
         let tracking = self.visuals.row_until.filter(|until| now < *until && mouse.is_some());
-        let retarget = tracking.is_some() && self.layout != l;
+        let retarget = tracking.is_some() && !self.layout.same(&l);
         let firm = |p: &CompositionPropertySet, name: &str, last: &mut f32, v: f32| {
             glide_on(&c, p, name, last, v, dur, firm_spring(), delay);
         };
@@ -2628,7 +2645,7 @@ impl Dock {
         // would otherwise jump to full size at once.
         if dur > 0 && (self.visuals.h - if mouse.is_some() { 1.0 } else { 0.0 }).abs() >= 0.01 {
             let on = mouse.is_some();
-            let swell = if on { (dur as f32 * 2.0).clamp(160.0, 900.0) } else { (dur as f32 * 1.6).clamp(140.0, 700.0) } as u32;
+            let swell = swell_ms(self.cfg.animation.animation_ms as f32, self.cfg.animation.anim_speed, on);
             let curve = if on { ((0.3, 0.0), (0.2, 1.0)) } else { ((0.4, 0.0), (0.3, 1.0)) };
             glide_eased(&c, &g, "H", &mut self.visuals.h, if on { 1.0 } else { 0.0 }, swell, curve);
         } else {
@@ -2708,11 +2725,14 @@ impl Dock {
         };
         let live = self.visuals.live.is_some();
         let align = |x: f32| if live { x } else { x.round() };
+        let mut regained = false;
         for (i, w) in self.strip.slots.iter_mut().enumerate() {
             let (Some(&rest_l), Some(&mag_l)) = (rest.widget_left.get(i), l.widget_left.get(i)) else { continue };
             // No room for it on the screen: hidden until there is.
             let room = !rest_l.is_nan();
             let moving = matches!(self.strip.held, Some(Held::Move { n, .. }) if n == w.n);
+            regained |= room && !w.room && w.widget.lively();
+            w.room = room;
             let _ = w.island.SetIsVisible(room && !(joined && moving));
             for v in w.content() {
                 let _ = v.SetIsVisible(room);
@@ -2756,6 +2776,10 @@ impl Dock {
             magnify(&g, "MR", mag_right - right.round());
         }
         self.layout = l;
+        if regained {
+            // It stood still while there was no room for it: it goes on from now.
+            self.look_again(1);
+        }
         // Pills that came, moved or resized while search is open stay inside the dock.
         if self.search.bar.is_some() { self.follow_squash(); }
     }
@@ -3504,13 +3528,18 @@ impl Dock {
             self.on_mouse_leave();
             return;
         }
-        if self.cfg.glass().liquid && let Some(g) = &self.visuals.g {
+        if self.light_follows() && let Some(g) = &self.visuals.g {
             // The light on the glass's edge follows the pointer (see `liquid_shine`).
             set(g, "PX", x);
             set(g, "PY", y);
         }
+        crate::liquid::expect(self.monitor);
         self.pointer.mouse = (x, y);
-        self.apply(Some(x));
+        // (Straight up or down, nothing in the row moves. Whatever else changes it lays it out
+        // itself.)
+        if self.visuals.laid_for != Some(x) {
+            self.apply(Some(x));
+        }
         self.update_status_hover(x, y);
         self.update_widget_hover(x, y);
         self.update_label();
@@ -5731,6 +5760,13 @@ const EXIT_MS: u32 = 167;
 const EXIT_CURVE: ((f32, f32), (f32, f32)) = ((0.7, 0.0), (1.0, 0.5));
 const LEFT_SIZE: f32 = 0.6;
 
+/// How long the icons take to swell under the pointer (`on`), or to go back: a bit longer than the
+/// other animations, within bounds at normal speed, and scaled as a whole by the overall `speed` (%).
+fn swell_ms(icons: f32, speed: f32, on: bool) -> u32 {
+    let at_normal = if on { (icons * 2.0).clamp(160.0, 900.0) } else { (icons * 1.6).clamp(140.0, 700.0) };
+    crate::motion::scaled(at_normal, speed, 100.0).round().max(1.0) as u32
+}
+
 /// The spring things on the dock slide on (worked out once).
 fn return_ms(dur:u32)->u32 {
     let spring=(dock_spring().1*dur as f32/140.).ceil() as u32;
@@ -6771,5 +6807,31 @@ fn review_pin_args_follow_edits() {
         assert!(sprite.Brush().unwrap() != brush);
         std::fs::remove_file(file).unwrap();
         std::fs::remove_dir(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_widget_without_room_does_not_make_every_layout_a_new_one() {
+    let row = |left: f32| Layout { centers: vec![10.0, 20.0], scales: vec![1.0, 1.2], widget_left: vec![left, 5.0], ..Default::default() };
+    assert!(row(f32::NAN).same(&row(f32::NAN)), "left out of both");
+    assert!(row(3.0).same(&row(3.0)));
+    // It came back, went, or moved.
+    assert!(!row(f32::NAN).same(&row(3.0)) && !row(3.0).same(&row(f32::NAN)) && !row(3.0).same(&row(4.0)));
+    let more = Layout { widget_left: vec![f32::NAN, 5.0, f32::NAN], ..row(f32::NAN) };
+    assert!(!row(f32::NAN).same(&more));
+    // Only a widget may be left out: nowhere else is a missing number the same.
+    let odd = || Layout { right: f32::NAN, ..row(1.0) };
+    assert!(!odd().same(&odd()));
+    assert!(!Layout { scales: vec![1.0, 1.3], ..row(1.0) }.same(&row(1.0)));
+}
+
+#[test]
+fn twice_the_speed_halves_how_long_the_icons_swell() {
+    // At normal speed as ever.
+    assert_eq!([(140.0, true), (140.0, false), (60.0, true), (60.0, false), (400.0, true)].map(|(ms, on)| swell_ms(ms, 100.0, on)), [280, 224, 160, 140, 800]);
+    for icons in [40.0, 140.0, 400.0] {
+        for on in [true, false] {
+            assert!(swell_ms(icons, 200.0, on).abs_diff(swell_ms(icons, 100.0, on) / 2) <= 1);
+        }
     }
 }

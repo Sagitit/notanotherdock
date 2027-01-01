@@ -299,11 +299,21 @@ impl Dock {
         }
     }
 
+    /// A light on the glass's edge goes along with the pointer (see `light_edge`).
+    pub(super) fn light_follows(&self) -> bool {
+        let shines = self.visuals.shines.borrow().iter().any(|p| p.follow);
+        shines && self.lit_by_pointer(&crate::material::of(crate::material::Part::Dock, &self.cfg))
+    }
+
+    fn lit_by_pointer(&self, material: &crate::material::Material) -> bool {
+        material.follow && material.rim > 0.0 && !self.cfg.animation.reduce_motion
+    }
+
     fn light_edge(&self, on: &ContainerVisual, plate: &ContainerVisual, r: f32, s: f32, follow: bool) -> Result<()> {
         let material = crate::material::of(crate::material::Part::Dock, &self.cfg);
         let rim = material.rim / 100.0;
         crate::rim::lit_edge(&self.gfx, &on.Children()?, r, s, (rim, self.cfg.glass().light), &|_| {})?;
-        let Some(g) = self.visuals.g.as_ref().filter(|_| follow && material.follow && rim > 0.0 && !self.cfg.animation.reduce_motion) else { return Ok(()) };
+        let Some(g) = self.visuals.g.as_ref().filter(|_| follow && self.lit_by_pointer(&material)) else { return Ok(()) };
         let c = &self.gfx.compositor;
         let reach = self.metrics().plate_h;
         let light = c.CreateRadialGradientBrush()?;
@@ -696,7 +706,7 @@ impl Dock {
     }
 
     pub fn sync_liquid(&mut self) {
-        let paused = (self.visibility.stowed || self.visibility.hidden) && !crate::liquid::popups_showing() && !crate::topbar::glass_showing(self.monitor);
+        let paused = (self.visibility.stowed || self.visibility.hidden) && !crate::liquid::popups_showing(self.monitor) && !crate::topbar::glass_showing(self.monitor);
         if let Some(l) = self.visuals.liquid.as_mut() {
             l.set_paused(paused);
         }

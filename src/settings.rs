@@ -59,8 +59,48 @@ const PICTURE_NAME: f32 = 32.0;
 /// card starts than the one above it.
 const ENTER_MS: f32 = 340.0;
 const ENTER_STAGGER_MS: f32 = 24.0;
+/// The last card that starts later than the one above it: all below it come in together with it.
+const ENTER_LAST: usize = 12;
+/// How long another tab's rows take to fade in, all at once.
+const TAB_FADE_MS: f32 = 150.0;
+
+/// How long a page with this many rows takes to come in: until the last of them is there.
+fn entrance_ms(rows: usize, tab_fade: bool) -> f32 {
+    if tab_fade { TAB_FADE_MS } else { ENTER_MS + rows.min(ENTER_LAST) as f32 * ENTER_STAGGER_MS }
+}
+
+/// How many of a page's title and rows, from the top, are all in after `ms`.
+fn settled_after(ms: f32, tab_fade: bool) -> usize {
+    if tab_fade {
+        return if ms >= TAB_FADE_MS { usize::MAX } else { 0 };
+    }
+    let done = ((ms - ENTER_MS) / ENTER_STAGGER_MS).floor();
+    if done >= ENTER_LAST as f32 { usize::MAX } else { (done + 1.0).max(0.0) as usize }
+}
+
+#[test]
+fn a_page_is_painted_until_its_last_row_is_in_and_no_longer() {
+    assert_eq!(entrance_ms(0, false), 340.0);
+    assert_eq!(entrance_ms(3, false), 412.0);
+    assert_eq!(entrance_ms(12, false), 628.0);
+    assert_eq!(entrance_ms(40, false), 628.0);
+    assert_eq!(entrance_ms(40, true), 150.0);
+    assert_eq!(settled_after(0.0, false), 0);
+    assert_eq!(settled_after(339.9, false), 0);
+    assert_eq!(settled_after(340.0, false), 1);
+    assert_eq!(settled_after(412.0, false), 4);
+    for rows in 0..30 {
+        // At the end everything is in, and just before it the last row isn't.
+        let end = entrance_ms(rows, false);
+        assert!(settled_after(end, false) > rows, "{rows}");
+        assert!(settled_after(end - 0.5, false) <= rows, "{rows}");
+    }
+    assert_eq!((settled_after(149.0, true), settled_after(150.0, true)), (0, usize::MAX));
+}
 /// How long a setting found by search stays lit (it fades over the second half).
 const FLASH_MS: f32 = 1600.0;
+/// Further down than any page goes.
+const PAST_THE_END: f32 = 1.0e6;
 
 const PAGES: [(&str, &str); 10] = [
     ("\u{E771}", crate::lang::nt!("Appearance")),
@@ -680,6 +720,9 @@ struct SettingsMotion {
     /// after another); None once they're all in.
     entered: Option<Instant>,
     tab_fade: bool,
+    /// How many of them, from the title down, were all in when the page was last painted: those
+    /// aren't painted again while the rest come in.
+    settled: usize,
     /// Rows that came or went: since when the others have been gliding to their new places.
     shift: Option<Shift>,
     /// Drives the animations at the display's refresh rate, and when the last frame was.
@@ -1268,6 +1311,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
                 tab_speed: 0.0,
                 entered: None,
                 tab_fade: false,
+                settled: 0,
                 shift: None,
                 frames: crate::frames::FrameClock::new(),
                 anim_last: None,
@@ -2568,7 +2612,11 @@ impl Settings {
         self.rows.crumb = self.find_breadcrumb();
         self.rows.headers = headers;
         self.navigation.content_h = y + 36.0 * s;
-        self.navigation.max_scroll = (self.navigation.content_h - self.h).max(0.0).ceil();
+        let most = (self.navigation.content_h - self.h).max(0.0).ceil();
+        if std::mem::replace(&mut self.navigation.max_scroll, most) != most && self.input.auto.is_some() {
+            // (Waiting at the page's end, which may have moved.)
+            self.start_anim();
+        }
         self.navigation.scroll_to = self.navigation.scroll_to.clamp(0.0, self.navigation.max_scroll);
         // (A shorter collection of wallpapers: the page eases up to its new end, without a jump.)
         let eased = self.navigation.page == WALLPAPERS_PAGE && !self.wall_still();
@@ -2634,7 +2682,7 @@ impl Settings {
     /// row's; with the rect, unscrolled, and how much of it there is.)
     fn moving_groups(&self) -> Vec<(Vec<&'static str>, D2D_RECT_F, f32)> {
         let Some(shift) = &self.motion.shift else { return Vec::new() };
-        let t = (shift.since.elapsed().as_secs_f32() * 1000.0 / SHIFT_MS).min(1.0);
+        let t = (self.passed(shift.since) / SHIFT_MS).min(1.0);
         let e = 1.0 - (1.0 - t).powi(3);
         let placed = &self.rows.placed;
         let new = |key| shift.rows.iter().any(|r| r.0 == key && r.2);
@@ -2936,10 +2984,21 @@ impl Settings {
     fn enter_page(&mut self) {
         self.motion.tab_fade = false;
         self.motion.entered = None;
+        self.motion.settled = 0;
         if self.document.cfg.animation.animation_ms > 0 && !self.document.cfg.animation.reduce_motion {
             self.motion.entered = Some(Instant::now());
             self.start_anim();
         }
+    }
+
+    /// How long it has been since `t`, in milliseconds at normal speed ("Overall speed").
+    fn passed(&self, t: Instant) -> f32 {
+        t.elapsed().as_secs_f32() * 1000.0 / crate::motion::scaled(1.0, self.document.cfg.animation.anim_speed, 100.0)
+    }
+
+    /// How many of the title and the rows, from the top, are all in.
+    fn settled(&self) -> usize {
+        self.motion.entered.map_or(usize::MAX, |t| settled_after(self.passed(t), self.motion.tab_fade))
     }
 
     /// How far card `i` (0 = the page title) has come in: (how far below its place it still
@@ -2949,7 +3008,7 @@ impl Settings {
             && let Some(p) = i.checked_sub(1).and_then(|i| self.rows.placed.get(i))
             && let Some(&(_, from, new)) = shift.rows.iter().find(|r| r.0 == p.row.key)
         {
-            let t = (shift.since.elapsed().as_secs_f32() * 1000.0 / SHIFT_MS).min(1.0);
+            let t = (self.passed(shift.since) / SHIFT_MS).min(1.0);
             let e = 1.0 - (1.0 - t).powi(3);
             return (from * (1.0 - e), if new { e } else { 1.0 });
         }
@@ -2969,10 +3028,10 @@ impl Settings {
     fn entered_by(&self, i: usize) -> f32 {
         let Some(t0) = self.motion.entered else { return 1.0 };
         if self.motion.tab_fade {
-            let p = (t0.elapsed().as_secs_f32() / 0.15).min(1.0);
+            let p = (self.passed(t0) / TAB_FADE_MS).min(1.0);
             return p * p * (3.0 - 2.0 * p);
         }
-        let ms = t0.elapsed().as_secs_f32() * 1000.0 - (i.min(12) as f32) * ENTER_STAGGER_MS;
+        let ms = self.passed(t0) - i.min(ENTER_LAST) as f32 * ENTER_STAGGER_MS;
         let p = (ms / ENTER_MS).clamp(0.0, 1.0);
         1.0 - (1.0 - p).powi(3)
     }
@@ -3470,7 +3529,8 @@ impl Settings {
         let mut busy = false;
         // Only what moved is painted, so it notes how things were.
         let (glows, holds, knobs, tab) = (self.motion.glows.clone(), self.motion.holds.clone(), self.motion.knobs.clone(), self.motion.tab.1);
-        let entering = self.motion.entered.is_some() || self.motion.shift.is_some();
+        let shifting = self.motion.shift.is_some();
+        let entering = self.motion.entered.is_some() || shifting;
         let flashed = self.navigation.flash.map(|f| f.0);
         let slid = self.motion.slider.map(|s| s.key);
         if let Some(mut slider) = self.motion.slider {
@@ -3576,7 +3636,7 @@ impl Settings {
         // The page scrolls by itself (see `sheet`): this only keeps up with where it is.
         busy |= self.steer();
         if let Some(shift) = &self.motion.shift {
-            if shift.since.elapsed().as_secs_f32() * 1000.0 >= SHIFT_MS {
+            if self.passed(shift.since) >= SHIFT_MS {
                 self.motion.shift = None;
             } else {
                 busy = true;
@@ -3584,8 +3644,7 @@ impl Settings {
         }
         // The page coming in.
         if let Some(t0) = self.motion.entered {
-            let total = if self.motion.tab_fade { 150.0 } else { ENTER_MS + 12.0 * ENTER_STAGGER_MS };
-            if t0.elapsed().as_secs_f32() * 1000.0 >= total {
+            if self.passed(t0) >= entrance_ms(self.rows.placed.len(), self.motion.tab_fade) {
                 self.motion.entered = None;
             } else {
                 busy = true;
@@ -3610,10 +3669,13 @@ impl Settings {
             };
             self.motion.dirty[layer] = Some(join(self.motion.dirty[layer], r));
         }
-        // The whole window: a page coming in, or nothing laid out yet.
-        if entering || self.rows.placed.is_empty() {
+        if self.rows.placed.is_empty() {
+            // Nothing laid out yet: the whole window.
             self.motion.painted = now;
             self.repaint();
+        } else if entering {
+            self.motion.painted = now;
+            let _ = self.paint_coming(shifting);
         } else if self.motion.dirty.iter().any(Option::is_some) && (!busy || urgent || now.duration_since(self.motion.painted).as_secs_f32() >= 0.015) {
             self.motion.painted = now;
             let [still, page] = std::mem::take(&mut self.motion.dirty);
@@ -3879,6 +3941,7 @@ impl Settings {
     /// scrolled to).
     fn paint(&mut self) -> Result<()> {
         self.motion.dirty = [None; 2];
+        self.motion.settled = self.settled();
         self.art.canvas.frame(self.page_area())?;
         let still = self.paint_still(None);
         self.art.canvas.drawn = None;
@@ -3887,6 +3950,43 @@ impl Settings {
         self.paint_bar()?;
         self.steer();
         still
+    }
+
+    /// A frame of a page coming in, or of rows that come and go: only what still moves, and what
+    /// was to be painted anyway. (`shifting`: rows came or went, up to this very frame.)
+    fn paint_coming(&mut self, shifting: bool) -> Result<()> {
+        let [mut still, page] = std::mem::take(&mut self.motion.dirty);
+        let now = self.settled();
+        let settled = std::mem::replace(&mut self.motion.settled, now);
+        // With tabs the title stays put with them, apart from the page: it comes in all the same.
+        if settled == 0 && !self.rows.tabs.is_empty() && !self.motion.tab_fade && !shifting {
+            still = Some(join(still, rect((NAV_W * self.s).floor(), 0.0, self.w, 160.0 * self.s)));
+        }
+        if let Some(part) = still {
+            self.paint_still(Some(part))?;
+        }
+        if self.art.canvas.drawn.is_none() {
+            let (top, bottom) = self.showing();
+            self.draw_page(top, bottom);
+        } else {
+            let from = if shifting { Some(0.0) } else { self.unsettled_from(settled) };
+            let area = self.page_area();
+            let moving = from.map(|y| rect(area.left as f32, y, area.right as f32, PAST_THE_END));
+            if let Some(part) = moving.map_or(page, |m| Some(join(page, m))) {
+                self.paint_page(part)?;
+            }
+        }
+        self.paint_bar()
+    }
+
+    /// From where down the page things still come in when the first `settled` of its title and rows
+    /// are there. None: everything is.
+    fn unsettled_from(&self, settled: usize) -> Option<f32> {
+        match settled {
+            0 | 1 => Some(0.0),
+            // (From the row above it: its header, and the edge of its card.)
+            n => self.rows.placed.get(n - 1).map(|_| self.rows.placed[n - 2].card.bottom - 10.0 * self.s),
+        }
     }
 
     /// From where to where the page shows, until it's where it's going.
@@ -4284,7 +4384,7 @@ impl Settings {
                 }
                 // (And those on their way out, fading where they were while the rest close up.)
                 let shift = self.motion.shift.as_ref().filter(|_| layer != Layer::Still);
-                let t = shift.map_or(1.0, |sh| (sh.since.elapsed().as_secs_f32() * 1000.0 / SHIFT_MS).min(1.0));
+                let t = shift.map_or(1.0, |sh| (self.passed(sh.since) / SHIFT_MS).min(1.0));
                 let gone = shift.map_or(&[][..], |sh| &sh.gone[..]);
                 let groups = if soft && shift.is_some() { self.moving_groups() } else { Vec::new() };
                 for (keys, group, a) in &groups {
@@ -4999,6 +5099,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
                 // Light/dark theme or accent colour changed.
+                crate::tiles::colours_changed();
                 with(|s| {
                     // A new wallpaper: read it again for the pictures of the glass types.
                     if msg == WM_SETTINGCHANGE && wp.0 == SPI_SETDESKWALLPAPER.0 as usize {

@@ -53,6 +53,8 @@ pub struct WidgetSlot {
     /// Resting left edge and width, as last given to the compositor.
     pub rest_l: f32,
     pub gw: f32,
+    /// There was room for it when the dock was last laid out. Without, it isn't shown.
+    pub room: bool,
     /// The layout it last drew (see `Drawn::form`); None before its first picture.
     pub form: Option<u8>,
     /// The saved width it was drawn that way at (see `form`).
@@ -118,6 +120,16 @@ pub struct Light {
 }
 
 impl WidgetSlot {
+    /// It gently moves by itself (see `Widget::lively`), where that can be seen.
+    pub fn sways(&self) -> bool {
+        self.room && self.widget.lively()
+    }
+
+    /// The same for what's drawn with every frame (see `Widget::quick`).
+    pub fn fizzes(&self) -> bool {
+        self.room && self.widget.quick()
+    }
+
     /// Everything on its glass, from the bottom up.
     pub fn content(&self) -> Vec<Visual> {
         use windows::core::Interface;

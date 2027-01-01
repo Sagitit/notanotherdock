@@ -3055,6 +3055,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     let _ = TrackMouseEvent(&mut t);
                 }
             }
+            if let Some(monitor) = with(hwnd, |b| b.monitor) {
+                crate::liquid::expect(monitor);
+            }
             if !with(hwnd, Bar::drag).unwrap_or(false) {
                 hovered(hwnd, at());
             }

@@ -858,6 +858,11 @@ fn tile_ms() -> f32 {
     crate::motion::msf(260.0, crate::motion::Kind::Popup)
 }
 
+/// The whole pixels `r` takes up, with `edge` more all round, drawn `lift` lower.
+fn pixels_round(r: D2D_RECT_F, edge: f32, lift: f32) -> RECT {
+    RECT { left: (r.left - edge).floor() as i32, top: (r.top - edge + lift).floor() as i32, right: (r.right + edge).ceil() as i32, bottom: (r.bottom + edge + lift).ceil() as i32 }
+}
+
 fn lerp_rect(a: D2D_RECT_F, b: D2D_RECT_F, t: f32) -> D2D_RECT_F {
     let l = |x: f32, y: f32| x + (y - x) * t;
     D2D_RECT_F { left: l(a.left, b.left), top: l(a.top, b.top), right: l(a.right, b.right), bottom: l(a.bottom, b.bottom) }
@@ -1749,8 +1754,22 @@ impl Quick {
         if (to - self.knob.1).abs() < 0.01 || crate::motion::reduced() {
             self.knob.1 = to;
         }
-        self.draw();
+        if !self.draw_knob() {
+            self.draw();
+        }
         true
+    }
+
+    /// Draws only the slider whose knob is turning. False if something else may have changed as well.
+    fn draw_knob(&self) -> bool {
+        let still = self.sub.is_none() && self.drag.is_none() && self.resizing.is_none() && self.returning.is_none() && self.plate.is_none()
+            && self.edit_anim.is_none() && self.move_anim.is_none() && !self.moves_on.borrow().busy() && !self.was_moving && !self.glide.borrow().stale;
+        let Some(i) = self.knob.0.and_then(|sl| self.sliders.iter().position(|&x| x == sl)).filter(|_| still) else { return false };
+        let Ok(size) = self.surface.Size() else { return false };
+        let card = self.scaled(soft::card(i, self.sliders_y()));
+        let r = pixels_round(card, 4.0 * self.s, self.lift());
+        let part = RECT { left: r.left.max(0), top: r.top.max(0), right: r.right.min(size.Width as i32), bottom: r.bottom.min(size.Height as i32) };
+        part.left < part.right && part.top < part.bottom && self.paint_on(&self.surface, true, None, Some(part)).is_ok()
     }
 
     fn hold_knob(&mut self, sl: Slider) {
@@ -2251,6 +2270,8 @@ impl Quick {
     }
 
     fn set(&mut self, sl: Slider, level: f32) {
+        let silent = |q: &Quick| (q.volume.map(|v| v.1), q.mic.map(|m| m.1));
+        let was = silent(self);
         match sl {
             Slider::Volume => {
                 crate::status::set_volume(level);
@@ -2266,7 +2287,11 @@ impl Quick {
                 self.mic = crate::audio::mic();
             }
         }
-        self.draw();
+        // (Pulled along, only its own card changes.)
+        let pulled = self.soft && self.sliding == Some(sl) && self.knob.0 == Some(sl) && self.knob.1 > 0.0;
+        if !(pulled && silent(self) == was && self.draw_knob()) {
+            self.draw();
+        }
     }
 
     /// Starts `key` moving, unless animations are off.
@@ -2347,12 +2372,7 @@ impl Quick {
         let places: Option<Vec<D2D_RECT_F>> = self.moves_on.borrow().busy_ones().map(|key| self.place_of_key(key)).collect();
         let now = places.filter(|p| whole && !p.is_empty()).map(|p| {
             let (edge, lift) = (4.0 * self.s, self.lift());
-            p.into_iter().fold(RECT { left: i32::MAX, top: i32::MAX, right: 0, bottom: 0 }, |a, r| RECT {
-                left: a.left.min((r.left - edge).floor() as i32),
-                top: a.top.min((r.top - edge + lift).floor() as i32),
-                right: a.right.max((r.right + edge).ceil() as i32),
-                bottom: a.bottom.max((r.bottom + edge + lift).ceil() as i32),
-            })
+            p.into_iter().map(|r| pixels_round(r, edge, lift)).fold(RECT { left: i32::MAX, top: i32::MAX, right: 0, bottom: 0 }, |a, r| RECT { left: a.left.min(r.left), top: a.top.min(r.top), right: a.right.max(r.right), bottom: a.bottom.max(r.bottom) })
         });
         // (What has just stopped is still shown as it was on the way: drawn once more, at rest.
         // The first frame is all drawn: a click changes more than its symbol.)
