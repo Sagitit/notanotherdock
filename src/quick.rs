@@ -2869,7 +2869,7 @@ impl Quick {
                     ctx.GetTransform(&mut m);
                     let et = self.edit_t.clamp(0.0, 1.0);
                     // ("Add a Control" comes in once the sliders have made room.)
-                    let done = self.paint_soft(&ctx, et, ((et - 0.25) / 0.75).clamp(0.0, 1.0), controls);
+                    let done = self.paint_soft(&ctx, et, ((et - 0.25) / 0.75).clamp(0.0, 1.0), controls, part);
                     ctx.SetTransform(&m);
                     done
                 }

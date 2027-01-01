@@ -499,6 +499,13 @@ pub(super) struct Pen<'a> {
     light: bool,
     /// The glass asked for so far: it's not drawn here but laid behind the picture.
     pub(super) pieces: RefCell<Vec<Shard>>,
+    /// Only what shows here is being painted again (none: all of it).
+    within: Option<D2D_RECT_F>,
+}
+
+/// Whether anything drawn in `r`, or up to `edge` outside it, shows where it's being painted.
+fn seen(within: Option<D2D_RECT_F>, r: &D2D_RECT_F, edge: f32) -> bool {
+    within.is_none_or(|w| r.left - edge < w.right && r.right + edge > w.left && r.top - edge < w.bottom && r.bottom + edge > w.top)
 }
 
 #[derive(Clone, Copy)]
@@ -524,6 +531,9 @@ impl Pen<'_> {
     }
 
     pub(super) fn fill(&self, r: D2D_RECT_F, round: f32, c: D2D1_COLOR_F) -> Result<()> {
+        if !seen(self.within, &r, 2.0) {
+            return Ok(());
+        }
         let round = round.min((r.bottom - r.top) / 2.0).min((r.right - r.left) / 2.0);
         unsafe { self.ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: round, radiusY: round }, &self.brush(c)?) };
         Ok(())
@@ -572,6 +582,10 @@ impl Pen<'_> {
     }
 
     pub(super) fn symbol(&self, symbol: Symbol, r: D2D_RECT_F, size: f32, c: D2D1_COLOR_F) -> Result<()> {
+        // (A moving one may reach past its place.)
+        if !seen(self.within, &r, (size + 8.0) * self.s) {
+            return Ok(());
+        }
         symbols::draw(self.ctx, symbol, r, size * self.s, &self.brush(c)?.cast()?)
     }
 
@@ -589,6 +603,9 @@ impl Pen<'_> {
     }
 
     pub(super) fn text(&self, t: &str, r: D2D_RECT_F, look: Type, c: D2D1_COLOR_F) -> Result<()> {
+        if !seen(self.within, &r, 2.0) {
+            return Ok(());
+        }
         unsafe {
             let weight = if look.bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
             let fmt = self.write.text_format(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, look.size * self.s, crate::lang::locale())?;
@@ -1065,10 +1082,12 @@ impl Quick {
 
     /// Draws the whole panel. `et`: how far into choosing buttons; `added`: how far
     /// what belongs to the "Add" part has come in.
-    pub(super) fn paint_soft(&self, ctx: &ID2D1DeviceContext, et: f32, added: f32, controls: bool) -> Result<()> {
+    pub(super) fn paint_soft(&self, ctx: &ID2D1DeviceContext, et: f32, added: f32, controls: bool, part: Option<RECT>) -> Result<()> {
         let s = self.s;
         let lift = self.lift();
-        let pen = self.pen(ctx, lift);
+        // (The words elsewhere aren't even set: that's most of the work of a picture.)
+        let within = part.map(|p| D2D_RECT_F { left: p.left as f32, top: p.top as f32 - lift, right: p.right as f32, bottom: p.bottom as f32 - lift });
+        let pen = Pen { within, ..self.pen(ctx, lift) };
         unsafe {
             let mut m = Matrix3x2::identity();
             ctx.GetTransform(&mut m);
@@ -1162,7 +1181,7 @@ impl Quick {
     }
 
     pub(super) fn pen<'a>(&'a self, ctx: &'a ID2D1DeviceContext, lift: f32) -> Pen<'a> {
-        Pen { ctx, write: &self.dwrite, s: self.s, lift, alpha: std::cell::Cell::new(1.0), dark_words: crate::topbar::dark_words(self.stage.panel()), light: !crate::settings::popup_dark(), pieces: RefCell::default() }
+        Pen { ctx, write: &self.dwrite, s: self.s, lift, alpha: std::cell::Cell::new(1.0), dark_words: crate::topbar::dark_words(self.stage.panel()), light: !crate::settings::popup_dark(), pieces: RefCell::default(), within: None }
     }
 
     /// The controls as they are now (window pixels): yours, then while editing the ones to add;
@@ -1659,7 +1678,7 @@ impl Quick {
         let interop: ICompositionDrawingSurfaceInterop = self.held_surface.cast()?;
         let mut off = POINT::default();
         let (ctx, drawing) = crate::gfx::begin_draw(&interop, &mut off, crate::lang::rtl())?;
-        let pen = Pen { ctx: &ctx, write: &self.dwrite, s, lift, alpha: std::cell::Cell::new(1.0), dark_words: false, light: !crate::settings::popup_dark(), pieces: RefCell::default() };
+        let pen = Pen { ctx: &ctx, write: &self.dwrite, s, lift, alpha: std::cell::Cell::new(1.0), dark_words: false, light: !crate::settings::popup_dark(), pieces: RefCell::default(), within: None };
         unsafe {
             ctx.SetDpi(96.0, 96.0);
             ctx.SetTransform(&Matrix3x2::translation(off.x as f32 - (r.left - edge), off.y as f32 - (r.top - edge)));
@@ -1837,4 +1856,16 @@ fn resizing_one_control_leaves_the_others_where_they_are() {
     assert_eq!(pack_kept(&[M, M, S, S, M], &kept, pin), before);
     // A row left with nothing in it closes up.
     assert_eq!(pack_kept(&[M, M], &[Some((0, 0)), Some((0, 5))], None), [(0, 0), (0, 1)]);
+}
+
+#[test]
+fn only_what_shows_where_it_is_painted_again_is_drawn() {
+    let card = at(10.0, 300.0, 280.0, 60.0);
+    // All of it is painted: everything is drawn.
+    assert!(seen(None, &at(10.0, 10.0, 60.0, 60.0), 0.0));
+    // Only the slider's card: what's in it and what reaches into it, and nothing else.
+    assert!(seen(Some(card), &at(20.0, 310.0, 100.0, 18.0), 0.0));
+    assert!(seen(Some(card), &at(20.0, 280.0, 20.0, 18.0), 4.0));
+    assert!(!seen(Some(card), &at(20.0, 280.0, 20.0, 18.0), 1.0));
+    assert!(!seen(Some(card), &at(10.0, 10.0, 60.0, 60.0), 14.0));
 }
