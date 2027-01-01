@@ -138,7 +138,7 @@ pub enum Entry {
     Separator,
     /// A one-line text box: click it and type; Enter offers the text to the caller (as a
     /// toggle of `id`, the text from [`take_typed`]), which may keep the menu open.
-    Field { id: usize, text: String, hint: String, glyph: Option<char> },
+    Field { id: usize, text: String, hint: String, glyph: Option<char>, secret: bool },
     /// A taller item with a picture (and a small logo on its corner), a name, a line under it
     /// and, if `frac` is given, a progress bar: one download in the downloads list.
     Rich { id: usize, pic: Option<Pic>, badge: Option<Pic>, title: String, detail: String, frac: Option<f32> },
@@ -303,6 +303,22 @@ pub fn picture(ctx: &ID2D1DeviceContext, px: &Pic, l: f32, t: f32, side: f32, ra
     Ok(())
 }
 
+/// The part of the weather that spot `id` is, if it's one.
+fn weather_part(id: usize) -> Option<usize> {
+    id.checked_sub(crate::cards::win::PICK).filter(|&k| k < crate::cards::PARTS)
+}
+
+/// The weather among `entries`: what's clicked in it, how tall its details end up and how tall
+/// they are now.
+fn weather_in(entries: &[Entry]) -> Option<(usize, f32, f32)> {
+    let w = entries.iter().find_map(|e| match e {
+        Entry::Card { card: crate::cards::Card::Weather(w), .. } => Some(w),
+        Entry::Panel(p) => p.weather(),
+        _ => None,
+    })?;
+    Some((w.picked, w.shown_height(), w.shown_now()))
+}
+
 impl Entry {
     /// A widget's panel and what can be clicked in it.
     pub fn panel(p: crate::cards::win::Panel) -> Vec<Entry> {
@@ -323,7 +339,11 @@ impl Entry {
         Entry::Item { id, text: text.to_string(), glyph: None, mark: Mark::Tick(on), enabled: true, indent: false }
     }
     pub fn field(id: usize, text: &str, hint: &str, glyph: Option<char>) -> Entry {
-        Entry::Field { id, text: text.to_string(), hint: hint.to_string(), glyph }
+        Entry::Field { id, text: text.to_string(), hint: hint.to_string(), glyph, secret: false }
+    }
+    /// A text box for a password: what's typed shows as dots, and it has the caret at once.
+    pub fn secret(id: usize, text: &str, hint: &str, glyph: Option<char>) -> Entry {
+        Entry::Field { id, text: text.to_string(), hint: hint.to_string(), glyph, secret: true }
     }
     pub fn group(text: &str, glyph: Option<char>, entries: Vec<Entry>) -> Entry {
         Entry::Group { text: text.to_string(), glyph, entries }
@@ -600,6 +620,8 @@ struct Menu {
     knobs: Vec<(usize, f32)>,
     ticks: Vec<(usize, f32)>,
     unfolding: Option<std::time::Instant>,
+    /// The weather's details are moving in or out.
+    morphing: bool,
     /// Groups folding away (top-level index, when each started, how long it had been
     /// unfolding by then: its items that never came in stay hidden).
     folding: Vec<(usize, std::time::Instant, f32)>,
@@ -814,7 +836,11 @@ pub fn run_with(engine: &Rc<Engine>, owner: HWND, entries: Vec<Entry>, place: Pl
         m.ticks.clear();
         m.unfolding = None;
         m.folding.clear();
-        m.editing = None;
+        // (A password box is there to be typed in: it has the caret from the start.)
+        m.editing = m.entries.iter().find_map(|e| match e {
+            Entry::Field { id, secret: true, .. } => Some((*id, crate::textedit::TextEdit::new(""))),
+            _ => None,
+        });
         m.opener = None;
         m.shown_px = (-1, -1);
         m.region = (-1, -1, -1);
@@ -1116,6 +1142,7 @@ fn create(engine: &Rc<Engine>) -> Option<Menu> {
             drops_down: false,
             open: false,
             glows: Vec::new(),
+            morphing: false,
             born: std::time::Instant::now(),
             knobs: Vec::new(),
             ticks: Vec::new(),
@@ -1239,7 +1266,10 @@ impl Menu {
             }
             tile_index = 0;
             if let Entry::Spot(p) = e {
-                rows.push(Row { at: (i, None), top: p.area.top, h: p.area.bottom - p.area.top, column: None, spot: Some((p.area.left, p.area.right)) });
+                // (One on a card is placed from the card's corner, one on a panel from the menu's.)
+                let card = rows.iter().rev().find(|r: &&Row| matches!(self.entries.get(r.at.0), Some(Entry::Card { .. })));
+                let (dx, dy) = card.filter(|_| p.on_card).map_or((0.0, 0.0), |r| (steps.pad, r.top));
+                rows.push(Row { at: (i, None), top: dy + p.area.top, h: p.area.bottom - p.area.top, column: None, spot: Some((dx + p.area.left, dx + p.area.right)) });
                 continue;
             }
             let h = match e {
@@ -1310,7 +1340,10 @@ impl Menu {
             Some(Entry::Group { entries, .. }) => Some(entries.iter().map(|e| if matches!(e, Entry::Separator) { SEP_H } else { line_h }).sum::<f32>()),
             _ => None,
         });
-        let room_h = settled - open_h.unwrap_or(0.0) + tallest_group;
+        // (A weather panel's window has room for the longest details from the start: a window
+        // that changed size as they came would show one picture out of place.)
+        let spare = weather_in(&self.entries).map_or(0.0, |(_, _, now)| (crate::cards::MOST_DETAILS - now).max(0.0));
+        let room_h = settled - open_h.unwrap_or(0.0) + tallest_group + spare;
         unsafe {
             let s = self.s;
             let anchor = match self.place {
@@ -1452,6 +1485,25 @@ impl Menu {
         )
     }
 
+    /// The weather's row follows its details as they move, and what's under it with it. Only
+    /// that: laying out again would cut the window anew each picture, and Windows then draws
+    /// what's in it out of place for a moment.
+    fn stretch_weather(&mut self) {
+        let pad = self.steps().pad;
+        let found = self.rows.iter().enumerate().filter(|(_, r)| r.spot.is_none()).find_map(|(i, r)| match self.entries.get(r.at.0)? {
+            Entry::Card { card: card @ crate::cards::Card::Weather(_), .. } => Some((i, card.height())),
+            Entry::Panel(p) if p.weather().is_some() => Some((i, p.plan().0 - 2.0 * pad)),
+            _ => None,
+        });
+        let Some((i, h)) = found else { return };
+        let more = h - self.rows[i].h;
+        self.rows[i].h = h;
+        for r in self.rows.iter_mut().skip(i + 1).filter(|r| r.spot.is_none()) {
+            r.top += more;
+        }
+        self.content_h += more;
+    }
+
     /// The panel's height follows the groups unfolding and folding.
     fn fit_height(&mut self) {
         let (_, content) = self.placed(false);
@@ -1478,14 +1530,14 @@ impl Menu {
             // Moving it ends the grow it may still be in (only a group clicked straight away).
             // (One hanging from the bar glides to its new size instead, except for a group's own
             // steps.)
-            let still = self.unfolding.is_none() && self.folding.is_empty();
+            let still = self.unfolding.is_none() && self.folding.is_empty() && !self.morphing;
             if self.open && !(still && self.stage.glide(self.hwnd, &self.gfx.compositor, &self.glass())) {
                 self.stage.rest(&self.glass());
             }
         }
         // While a group moves the region only grows (a frame early is fine: that part is
         // see-through), so the panel is never cut short.
-        let moving = self.unfolding.is_some() || !self.folding.is_empty();
+        let moving = self.unfolding.is_some() || !self.folding.is_empty() || self.morphing;
         let want = if moving && self.region.0 == pw && self.region.1 >= 0 {
             (pw, self.region.1.min(top), self.region.2.max(top + h))
         } else {
@@ -1604,6 +1656,20 @@ impl Menu {
             let viewport = D2D_RECT_F { left: 0.0, top: 0.0, right: self.w * s, bottom: self.h * s };
             ctx.PushAxisAlignedClip(&viewport, D2D1_ANTIALIAS_MODE_ALIASED);
             let mut visible_tiles = Vec::new();
+            // The weather lights its own parts under the mouse, behind their words.
+            let weather = weather_in(&self.entries).is_some();
+            let mut under = [0.0; crate::cards::PARTS];
+            if weather {
+                for (i, row) in self.rows.iter().enumerate() {
+                    if let Some(Entry::Spot(p)) = self.entries.get(row.at.0)
+                        && let Some(k) = weather_part(p.id)
+                    {
+                        let held = self.pressed == Some(i) && self.hover == Some(i);
+                        under[k] = self.glow(row.at) * if held { 1.6 } else { 1.0 };
+                    }
+                }
+            }
+            crate::cards::hover_weather(under);
             let result = (|| -> Result<()> {
                 // How visible the row being drawn is (rows fade in as their group unfolds).
                 let fade = Cell::new(1.0f32);
@@ -1651,7 +1717,7 @@ impl Menu {
                     ink.set(plain);
                     // A folder's tiles and a widget's cards keep the quiet highlight: the blue would
                     // fight their pictures. (And a panel's own colours.)
-                    let bold = self.soft && !deep && row.column.is_none() && !matches!(e, Entry::Card { .. });
+                    let bold = self.soft && !deep && row.column.is_none() && !matches!(e, Entry::Card { .. } | Entry::Spot(_));
                     if let Entry::Footer { .. } = e {
                         // Darker, down to the panel's rounded lower edge.
                         let strip = rect(0.0, w);
@@ -1660,10 +1726,20 @@ impl Menu {
                         ctx.FillRoundedRectangle(&r, &tinted(D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: if dark { 0.2 } else { 0.05 } }, 1.0)?);
                         ctx.PopAxisAlignedClip();
                     }
-                    if lit > 0.0 && !matches!(e, Entry::Footer { .. }) {
+                    // (Not where the panel lights it itself, or has it lit as the one chosen. The
+                    // keyboard's ring is its own.)
+                    let own = matches!(e, Entry::Spot(p) if weather_part(p.id).is_some() && (weather || self.entries.iter().any(|e| matches!(e, Entry::Panel(panel) if panel.chosen(p.id)))));
+                    if lit > 0.0 && !own && !matches!(e, Entry::Footer { .. }) {
                         // The highlight fades in and out, and darkens while held down.
                         let held = self.pressed == Some(i) && self.hover == Some(i);
-                        let base = if deep { 0.16 } else if dark { 0.08 } else { 0.06 } * if held { 1.8 } else { 1.0 };
+                        // (A part of a panel is lit faintly, as it may have words and bars under it.)
+                        let base = match e {
+                            Entry::Spot(_) if dark => 0.045,
+                            Entry::Spot(_) => 0.03,
+                            _ if deep => 0.16,
+                            _ if dark => 0.08,
+                            _ => 0.06,
+                        } * if held { 1.8 } else { 1.0 };
                         let (left, right) = row.bounds(w, pad);
                         let bounds = rect(left, right);
                         let bounds = if row.column.is_some() {
@@ -1741,7 +1817,7 @@ impl Menu {
                                         ctx.FillRoundedRectangle(&knob, &tinted(D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, 0.5 + 0.5 * a)?);
                                     } else if *enabled {
                                         if t < 1.0 {
-                                            ctx.DrawRoundedRectangle(&pill, &brush(alpha * 0.7 * (1.0 - t))?, 1.0 * s, None);
+                                            ctx.DrawRoundedRectangle(&crate::gfx::ring(pill.rect, pill.radiusX, s), &brush(alpha * 0.7 * (1.0 - t))?, 1.0 * s, None);
                                             ctx.FillRoundedRectangle(&knob, &brush(alpha * 0.8 * (1.0 - t))?);
                                         }
                                         if t > 0.0 {
@@ -1752,7 +1828,7 @@ impl Menu {
                                         ctx.FillRoundedRectangle(&pill, &brush(0.25)?);
                                         ctx.FillRoundedRectangle(&knob, &brush(0.5)?);
                                     } else {
-                                        ctx.DrawRoundedRectangle(&pill, &brush(alpha * 0.7)?, 1.0 * s, None);
+                                        ctx.DrawRoundedRectangle(&crate::gfx::ring(pill.rect, pill.radiusX, s), &brush(alpha * 0.7)?, 1.0 * s, None);
                                         ctx.FillRoundedRectangle(&knob, &brush(alpha * 0.8)?);
                                     }
                                 }
@@ -1903,7 +1979,7 @@ impl Menu {
                             ctx.SetTransform(&(Matrix3x2::rotation(180.0 * turn, centre.x, centre.y) * Matrix3x2::translation(off.x as f32, off.y as f32 + offset * s)));
                             text("\u{E70D}", r, 10.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.7)?.cast()?, icons)?;
                         }
-                        Entry::Field { id, text: t, hint, glyph } => {
+                        Entry::Field { id, text: t, hint, glyph, secret } => {
                             let shift = if nested { INDENT } else { 0.0 };
                             if let Some(g) = glyph.filter(|_| !self.soft) {
                                 text(&g.to_string(), rect(pad + shift, pad + shift + GLYPH_W), 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, &brush(0.83)?.cast()?, icons)?;
@@ -1916,7 +1992,7 @@ impl Menu {
                             let boxr = D2D_RECT_F { left: bl * s, top: bt * s, right: br * s, bottom: bb * s };
                             let rr = D2D1_ROUNDED_RECT { rect: boxr, radiusX: 4.0 * s, radiusY: 4.0 * s };
                             ctx.FillRoundedRectangle(&rr, &brush(if typing.is_some() { 0.10 } else { 0.06 })?);
-                            ctx.DrawRoundedRectangle(&rr, &brush(0.14)?, 1.0 * s, None);
+                            ctx.DrawRoundedRectangle(&crate::gfx::ring(boxr, 4.0 * s, s), &brush(0.14)?, 1.0 * s, None);
                             if typing.is_some() {
                                 let line = D2D_RECT_F { left: boxr.left + 2.0 * s, top: boxr.bottom - 2.0 * s, right: boxr.right - 2.0 * s, bottom: boxr.bottom };
                                 ctx.FillRectangle(&line, &tinted(accent, 1.0)?);
@@ -1927,8 +2003,10 @@ impl Menu {
                             let shown = (|| -> Result<()> {
                                 match typing {
                                     Some(te) => {
-                                        let all = te.text();
-                                        let at = |n: usize| self.text_width(&te.before(n), DWRITE_FONT_WEIGHT_NORMAL);
+                                        // (A password shows as dots, one for each of its units.)
+                                        let hide = |t: &str| if *secret { "\u{2022}".repeat(t.encode_utf16().count()) } else { t.to_string() };
+                                        let all = hide(&te.text());
+                                        let at = |n: usize| self.text_width(&hide(&te.before(n)), DWRITE_FONT_WEIGHT_NORMAL);
                                         // Slid along so the caret stays in the box.
                                         let room = br - bl - pad * 2.0 - 2.0;
                                         let scroll = (at(te.caret()) - room).max(0.0);
@@ -2112,12 +2190,16 @@ impl Menu {
         if self.opener.is_some() && self.editing.is_some() && (c == 0x20 || c == 0x0D) {
             return true;
         }
+        let secret = self.editing.as_ref().is_some_and(|e| self.entries.iter().any(|x| matches!(x, Entry::Field { id, secret: true, .. } if *id == e.0)));
         let Some((id, t)) = self.editing.as_mut() else { return false };
         match c {
+            // (A password is never put on the clipboard.)
+            0x03 | 0x18 if secret => {}
             0x08 => t.backspace(),
             0x0D => {
                 // Enter: offered to the caller, who saves it and shows the menu again.
-                let (id, text) = (*id, t.text().trim().to_string());
+                // (A password's spaces are part of it.)
+                let (id, text) = (*id, if secret { t.text() } else { t.text().trim().to_string() });
                 self.editing = None;
                 TYPED.with(|x| *x.borrow_mut() = Some(text));
                 TOGGLED.with(|x| x.set(Some(id)));
@@ -2235,6 +2317,13 @@ impl Menu {
         if self.lively() {
             unsafe { SetTimer(self.hwnd, TIMER_LIVE, 33, None) };
         }
+        // Something else clicked in the weather: its details move from how tall they were.
+        if let (Some(was), Some(now)) = (weather_in(&before), weather_in(&self.entries))
+            && was.0 != now.0
+        {
+            crate::cards::tween_details(was.0, was.2);
+            self.morphing = crate::cards::details_moving();
+        }
         self.layout();
         self.hover = at.and_then(|at| self.rows.iter().position(|r| r.at == at)).filter(|&i| self.active(i));
         // A button held down meanwhile still counts, if what it's on is still there.
@@ -2324,6 +2413,12 @@ impl Menu {
                 self.hover = at.and_then(|at| self.rows.iter().position(|r| r.at == at));
                 self.pressed = held.and_then(|at| self.rows.iter().position(|r| r.at == at));
             }
+        }
+        if self.morphing {
+            // (Once more after it ends, to sit exactly.)
+            self.morphing = crate::cards::details_moving();
+            busy = true;
+            self.stretch_weather();
         }
         // (With nothing but bubbles moving, it's drawn no more often than they are on the dock.)
         let fizzing = self.fizzes();
@@ -2696,7 +2791,7 @@ mod tests {
         let quote = |symbol: &str, price: &str| Entry::Card { id: Some(3), card: crate::cards::Card::Quote { symbol: symbol.into(), name: String::new(), price: price.into(), change: String::new(), up: true, points: vec![], before: 0.0 } };
         assert!(same_entry(&quote("AAPL", "1"), &quote("AAPL", "2")));
         assert!(!same_entry(&quote("AAPL", "1"), &quote("MSFT", "1")));
-        let spot = |what: &str, top| Entry::Spot(crate::cards::win::Spot { id: 7, what: what.into(), stay: false, area: D2D_RECT_F { left: 0.0, top, right: 9.0, bottom: top + 9.0 } });
+        let spot = |what: &str, top| Entry::Spot(crate::cards::win::Spot { id: 7, what: what.into(), stay: false, on_card: false, area: D2D_RECT_F { left: 0.0, top, right: 9.0, bottom: top + 9.0 } });
         assert!(same_entry(&spot("AAPL", 0.0), &spot("AAPL", 4.0)));
         assert!(!same_entry(&spot("AAPL", 0.0), &spot("MSFT", 0.0)));
         let source = |title: &str, on| Entry::Source { id: 1, lead: Lead::Code("ENG".into()), title: title.into(), detail: "US".into(), on };

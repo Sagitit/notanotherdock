@@ -17,6 +17,8 @@ mod artwork;
 mod pin_cleanup;
 mod audio;
 mod barmark;
+mod barmatch;
+mod bevel;
 mod cards;
 mod config;
 mod diagnostics;
@@ -37,6 +39,7 @@ mod media;
 mod net;
 mod menu;
 mod jumplist;
+mod jxl;
 mod tiles;
 mod boxed;
 mod calendar;
@@ -63,6 +66,7 @@ mod power;
 mod trayicon;
 mod search;
 mod settings;
+mod slab;
 mod filedrop;
 mod folders;
 mod setup;
@@ -446,6 +450,10 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     SetTimer(hwnd, crate::dock::TIMER_DROP_LEAVE, 50, None);
                 }
             }
+            true
+        }
+        crate::dock::WM_APP_COME => {
+            with_dock(hwnd, |d| d.come_for(wp.0 as u32));
             true
         }
         // Files were recycled or the bin emptied: its picture changes at once (the timer would
@@ -1040,6 +1048,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     && let Some((_, dock)) = dock::restore_spot(w)
                     && let Some(frame) = snapshot::pressed_frame(w, dock) {
                     minanim::log("minimize button: screen copy ready");
+                    if apps::is_dock_settings(w) { snapshot::keep_own_look(w, frame.clone()); }
                     minanim::stand_by(&engine, w, Some(frame));
                     // The screen copy is for the effect only. The preview needs a picture from
                     // now too, or it keeps the tab that was open before.
@@ -1085,6 +1094,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             // top may have to be made again.
             if msg == WM_POWERBROADCAST && (wp.0 as u32 == PBT_APMRESUMEAUTOMATIC || wp.0 as u32 == PBT_APMRESUMESUSPEND) {
                 sync_soon();
+                widgets::wake_readers();
             }
             DefWindowProcW(hwnd, msg, wp, lp)
         },
@@ -1098,6 +1108,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 wallpapers::screens_changed();
                 scene_look(hwnd);
             }
+            tiles::colours_changed();
             // "Text size", "Transparency effects" or a contrast theme.
             access::refresh();
             // A wallpaper slideshow sends these every few minutes (the new picture, then the
@@ -1214,6 +1225,11 @@ fn check_health() {
     if let Some(e) = liquid::lost() {
         diagnostics::graphics_error(e.code().0 as u32);
         health::want_repair(&format!("liquid glass graphics device lost ({:#010x})", e.code().0 as u32));
+    }
+    // (Pop-ups dress themselves afresh as they open.)
+    if DOCKS.with(|d| d.try_borrow().is_ok()) && bevel::gave_up() {
+        for_each_dock(|d| d.rebuild());
+        topbar::theme_changed();
     }
     if health::dwm_restarted() {
         health::want_repair("the desktop compositor (DWM) restarted");
@@ -1601,6 +1617,10 @@ fn fatal(msg: &str) -> ! {
 }
 
 fn main() {
+    // A copy started only to open a JPEG XL picture: nothing else of the dock runs in it.
+    if std::env::args().nth(1).is_some_and(|a| a == jxl::ARG) {
+        std::process::exit(jxl::run_helper());
+    }
     unsafe {
         // Windows' own language until the settings are read (the installer has no others).
         lang::choose("");
@@ -1779,6 +1799,8 @@ fn main() {
         for (lo, hi) in ranges {
             SetWinEventHook(lo, hi, None, Some(win_event), 0, 0, flags);
         }
+        // The settings window is the dock's own, and goes into its icon like any other.
+        SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, None, Some(win_event), std::process::id(), 0, WINEVENT_OUTOFCONTEXT);
         watch_config(ctl.0 as isize);
         pin_cleanup::start();
 

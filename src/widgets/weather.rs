@@ -29,6 +29,8 @@ pub struct Weather {
 pub struct Forecast {
     pub hours: Vec<Ahead>,
     pub days: Vec<Ahead>,
+    /// What more the current reading says.
+    pub now: Vec<(String, String)>,
 }
 
 /// The next hours and days in a forecast. `clock` and `weekday` put a time ("2026-12-23T19:00", the
@@ -41,22 +43,55 @@ pub fn parse_ahead(json: &[u8], clock: impl Fn(&str) -> String, weekday: impl Fn
     let (times, temps, codes, light) = (list("hourly", "time"), list("hourly", "temperature_2m"), list("hourly", "weather_code"), list("hourly", "is_day"));
     // (Written the same way, so the later one is also the larger text.)
     let first = times.iter().position(|t| t.as_str().is_some_and(|t| t > now))?;
+    let unit = v.get("hourly_units").and_then(|u| u.get("wind_speed_10m")).and_then(|u| u.as_str()).map_or("km/h", |u| if u.starts_with("mp") { "mph" } else { "km/h" });
+    let at = |group: &str, k: &str, i: usize| v.get(group).and_then(|g| g.get(k)).and_then(|l| l.get(i)).and_then(|x| x.as_f64()).map(|x| x as f32);
+    let degrees_of = |label: &str, t: Option<f32>| t.map(|t| (label.to_string(), degrees(t)));
+    let percent = |label: &str, p: Option<f32>| p.map(|p| (label.to_string(), format!("{p:.0}%")));
+    let wind = |s: Option<f32>| s.map(|s| (crate::lang::t("Wind").to_string(), format!("{s:.0} {unit}")));
+    let (feels, rain, humidity) = (crate::lang::t("Feels like"), crate::lang::t("Chance of rain"), crate::lang::t("Humidity"));
+    let cur = |k: &str| v.get("current").and_then(|c| c.get(k)).and_then(|x| x.as_f64()).map(|x| x as f32);
+    let now_more = [
+        degrees_of(feels, cur("apparent_temperature")),
+        // (The hour we're in.)
+        percent(rain, first.checked_sub(1).and_then(|i| at("hourly", "precipitation_probability", i))),
+        wind(cur("wind_speed_10m")),
+        percent(humidity, cur("relative_humidity_2m")),
+    ];
     let hours = (first..times.len()).take(6).filter_map(|i| {
         let t = num(&temps, i)?;
-        Some(Ahead { name: clock(times[i].as_str()?), code: num(&codes, i)? as u32, day: num(&light, i)? != 0.0, low: t, high: t })
+        let more = [
+            degrees_of(feels, at("hourly", "apparent_temperature", i)),
+            percent(rain, at("hourly", "precipitation_probability", i)),
+            wind(at("hourly", "wind_speed_10m", i)),
+            percent(humidity, at("hourly", "relative_humidity_2m", i)),
+        ];
+        Some(Ahead { name: clock(times[i].as_str()?), code: num(&codes, i)? as u32, day: num(&light, i)? != 0.0, low: t, high: t, more: more.into_iter().flatten().collect() })
     });
     let (dates, high, low, codes) = (list("daily", "time"), list("daily", "temperature_2m_max"), list("daily", "temperature_2m_min"), list("daily", "weather_code"));
     let days = (0..dates.len()).take(5).filter_map(|i| {
-        Some(Ahead { name: if i == 0 { crate::lang::t("Today").into() } else { weekday(dates[i].as_str()?) }, code: num(&codes, i)? as u32, day: true, low: num(&low, i)?, high: num(&high, i)? })
+        let time = |label: &str, k: &str| {
+            let t = v.get("daily").and_then(|d| d.get(k)).and_then(|l| l.get(i)).and_then(|x| x.as_str())?;
+            Some((label.to_string(), clock(t)))
+        };
+        let more = [
+            degrees_of(crate::lang::t("High"), num(&high, i)),
+            degrees_of(crate::lang::t("Low"), num(&low, i)),
+            percent(rain, at("daily", "precipitation_probability_max", i)),
+            wind(at("daily", "wind_speed_10m_max", i)),
+            time(crate::lang::t("Sunrise"), "sunrise"),
+            time(crate::lang::t("Sunset"), "sunset"),
+        ];
+        Some(Ahead { name: if i == 0 { crate::lang::t("Today").into() } else { weekday(dates[i].as_str()?) }, code: num(&codes, i)? as u32, day: true, low: num(&low, i)?, high: num(&high, i)?, more: more.into_iter().flatten().collect() })
     });
-    Some(Forecast { hours: hours.collect(), days: days.collect() })
+    Some(Forecast { hours: hours.collect(), days: days.collect(), now: now_more.into_iter().flatten().collect() })
 }
 
 /// "2026-12-23T19:00" as Windows writes a time ("7 PM", "19:00").
 fn hour_words(t: &str) -> String {
     use windows::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
     let Some(hour) = t.get(11..13).and_then(|h| h.parse::<u16>().ok()) else { return String::new() };
-    let time = windows::Win32::Foundation::SYSTEMTIME { wHour: hour, wYear: 2026, wMonth: 1, wDay: 1, ..Default::default() };
+    let minute = t.get(14..16).and_then(|m| m.parse::<u16>().ok()).unwrap_or(0);
+    let time = windows::Win32::Foundation::SYSTEMTIME { wHour: hour, wMinute: minute, wYear: 2026, wMonth: 1, wDay: 1, ..Default::default() };
     let mut buf = [0u16; 32];
     let n = unsafe { GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, Some(&time), PCWSTR::null(), Some(&mut buf)) };
     let words = String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize]);
@@ -126,8 +161,8 @@ pub fn place_url(city: &str) -> String {
 
 fn forecast_url(lat: f64, lon: f64, fahrenheit: bool) -> String {
     format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,weather_code,is_day&hourly=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=5{}",
-        if fahrenheit { "&temperature_unit=fahrenheit" } else { "" }
+        "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,weather_code,is_day,apparent_temperature,relative_humidity_2m,wind_speed_10m&hourly=temperature_2m,weather_code,is_day,apparent_temperature,precipitation_probability,relative_humidity_2m,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max,sunrise,sunset&timezone=auto&forecast_days=5{}",
+        if fahrenheit { "&temperature_unit=fahrenheit&wind_speed_unit=mph" } else { "" }
     )
 }
 
@@ -155,8 +190,13 @@ struct State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static WANTED: AtomicUsize = AtomicUsize::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
-/// Wakes the reader early (the city or unit changed).
-static NUDGE: AtomicBool = AtomicBool::new(false);
+/// What the reader sleeps on, rung when the city or unit changes, or its widget can be seen again.
+static BELL: super::Bell = super::Bell::new();
+
+/// Has the reader look whether a fetch is due.
+pub(super) fn wake() {
+    BELL.ring();
+}
 
 const EVERY: Duration = Duration::from_secs(15 * 60);
 /// A reading this old (seconds), and not replaceable, is shown greyed: four fetches' worth.
@@ -181,40 +221,48 @@ pub fn known_place() -> Option<(f64, f64)> {
     STATE.lock().ok()?.as_ref()?.place.as_ref().map(|p| (p.0, p.1))
 }
 
-/// Fetches when the city or unit changed, every 15 minutes, and sooner after a failure.
+impl State {
+    /// How long until the next fetch (none: at once).
+    fn due_in(&self, now: Instant) -> Duration {
+        match self.fetched {
+            Some(t) if self.want == self.got_for => {
+                let every = if self.failed { super::retry_after(self.misses) } else { EVERY };
+                every.saturating_sub(now.saturating_duration_since(t))
+            }
+            _ => Duration::ZERO,
+        }
+    }
+}
+
+/// Fetches when the city or unit changed, every 15 minutes, and sooner after a failure. In between,
+/// and while nobody can see the weather, it sleeps.
 fn start() {
-    if STARTED.swap(true, Ordering::Relaxed) {
+    if STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
-    std::thread::spawn(|| {
+    let started = std::thread::Builder::new().name("weather".into()).spawn(|| {
         loop {
-            if WANTED.load(Ordering::Relaxed) == 0 {
-                STARTED.store(false, Ordering::Relaxed);
+            if WANTED.load(Ordering::SeqCst) == 0 && super::reader_leaves(&WANTED, &STARTED) {
                 return;
             }
-            let job = with_state(|st| {
-                let due = match st.fetched {
-                    None => true,
-                    Some(t) => t.elapsed() >= if st.failed { super::retry_after(st.misses) } else { EVERY },
-                };
-                (st.want != st.got_for || due).then(|| (st.want.clone(), st.place.clone().filter(|_| st.want.0 == st.got_for.0)))
+            let seen = super::seen(WidgetId::Weather);
+            let (want, known, left) = with_state(|st| {
+                let place = st.place.clone().filter(|_| st.want.0 == st.got_for.0);
+                (st.want.clone(), place, Some(st.due_in(Instant::now())))
             })
-            .flatten();
-            if let Some(((city, fahrenheit), known)) = job {
-                if !city.trim().is_empty() && super::dock_shown() {
-                    fetch(&city, fahrenheit, known);
-                    crate::media::poke();
-                }
+            .unwrap_or_default();
+            let left = left.filter(|_| seen && !want.0.trim().is_empty());
+            if left.is_some_and(|l| l.is_zero()) {
+                fetch(&want.0, want.1, known);
+                crate::media::poke();
+                continue;
             }
-            // Sleep, waking early when nudged.
-            for _ in 0..50 {
-                if NUDGE.swap(false, Ordering::Relaxed) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(200));
-            }
+            BELL.wait(super::sleep_for(left));
         }
     });
+    if started.is_err() {
+        STARTED.store(false, Ordering::Relaxed);
+    }
 }
 
 fn fetch(city: &str, fahrenheit: bool, known: Option<(f64, f64, String)>) {
@@ -307,6 +355,8 @@ pub struct WeatherWidget {
     look: Look,
     /// With liquid glass its widgets are glass: so is the panel's card.
     glass: bool,
+    /// The sky is moving behind it (see `cards::motion`), so it's drawn again and again.
+    lively: bool,
     engine: Option<Rc<crate::gfx::Engine>>,
     /// Its parts gliding to their places as it's made wider or narrower.
     flow: super::flow::Flow,
@@ -314,20 +364,30 @@ pub struct WeatherWidget {
 
 impl Default for WeatherWidget {
     fn default() -> Self {
-        WANTED.fetch_add(1, Ordering::Relaxed);
-        WeatherWidget { look: Look::default(), glass: false, engine: None, flow: Default::default() }
+        WANTED.fetch_add(1, Ordering::SeqCst);
+        WeatherWidget { look: Look::default(), glass: false, engine: None, flow: Default::default(), lively: false }
     }
 }
 
 impl Drop for WeatherWidget {
     fn drop(&mut self) {
-        WANTED.fetch_sub(1, Ordering::Relaxed);
+        if WANTED.fetch_sub(1, Ordering::Relaxed) == 1 {
+            BELL.ring();
+        }
     }
 }
 
 /// "21°". (Just under zero is "0°", not "-0°".)
 pub fn degrees(t: f32) -> String {
     format!("{:.0}\u{B0}", t.round() + 0.0)
+}
+
+/// How many of the hours ahead the widget has room for.
+const HOURS: usize = 5;
+
+/// What the widget draws of the hours ahead: each one's name, sky and temperature.
+fn hours_drawn(hours: &[Ahead]) -> Vec<(&str, u32, bool, String)> {
+    hours.iter().take(HOURS).map(|h| (h.name.as_str(), h.code, h.day, degrees(h.high))).collect()
 }
 
 impl WeatherWidget {
@@ -366,7 +426,7 @@ impl Widget for WeatherWidget {
         let look = with_state(|st| {
             if st.want != want {
                 st.want = want.clone();
-                NUDGE.store(true, Ordering::Relaxed);
+                BELL.ring();
             }
             let fresh = st.got_for == want;
             Look {
@@ -392,8 +452,18 @@ impl Widget for WeatherWidget {
     fn key(&self, _ctx: &Ctx) -> String {
         let l = &self.look;
         let look = _ctx.cfg.dock_look();
-        let hint = look.and(l.now).and_then(|n| crate::cards::win::next_change(n.code, &l.ahead.hours));
-        format!("{}|{:?}|{}|{}|{}|{hint:?}|{:?}|{}", l.city, l.now, l.stale, l.unknown, l.fahrenheit, l.ahead.hours.first().map(|h| &h.name), look.map_or(0, crate::cards::win::chips::face))
+        let first = l.ahead.hours.first().map(|h| &h.name);
+        // (What's drawn of the hours ahead, in the looks that draw them.)
+        let ahead = look.and(l.now).map(|n| (crate::cards::win::next_change(n.code, &l.ahead.hours), hours_drawn(&l.ahead.hours)));
+        format!("{}|{:?}|{}|{}|{}|{first:?}|{ahead:?}|{}", l.city, l.now, l.stale, l.unknown, l.fahrenheit, look.map_or(0, crate::cards::win::chips::face))
+    }
+
+    fn lively(&self) -> bool {
+        self.lively
+    }
+
+    fn drifts(&self) -> bool {
+        true
     }
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
@@ -413,18 +483,11 @@ impl Widget for WeatherWidget {
             None
         };
         let icon = "\u{1F321}\u{FE0F}";
-        if ctx.cfg.layout.dock_edge.side() {
+        self.lively = message.is_none() && !l.stale && ctx.animate() && crate::cards::motion::now().is_some();
+        if ctx.cfg.layout.dock_edge.side() && let Some(m) = message {
             self.flow.reset();
-            let value = match message {
-                Some(m) if m == crate::lang::t("City not found") => crate::lang::t("No city"),
-                Some(m) if m == crate::lang::t("Can't update") => crate::lang::t("Offline"),
-                Some(m) => m,
-                None => &temp,
-            };
-            if l.now.is_none() { return super::paint::rail_tile(ctx, surface, icon, Face::Emoji, value, 0); }
-            let sky = l.now.map_or(super::paint::Detail::Plain, |w| super::paint::Detail::Sky(w.code, w.is_day));
-            return super::paint::rail_details(ctx, surface, "", Face::Text, value, 0, sky,
-                &[(&l.city, &word), (crate::lang::t("High / low"), &range)]);
+            let word = if l.unknown && !l.city.is_empty() { crate::lang::t("No city") } else if l.stale && !l.city.is_empty() { crate::lang::t("Offline") } else { m };
+            return crate::cards::win::rail::notice(ctx, surface, crate::lang::t("Weather"), word);
         }
         if let (Some(look), Some(now), None) = (ctx.cfg.dock_look(), l.now, message) {
             use crate::cards::win::{chips, next_change};
@@ -433,7 +496,8 @@ impl Widget for WeatherWidget {
                 range: crate::lang::tf("High {}, low {}", &[&(degrees(now.high)), &(degrees(now.low))]),
                 hint: next_change(now.code, &l.ahead.hours),
                 brief: format!("H:{} L:{}", degrees(now.high), degrees(now.low)),
-                hours: l.ahead.hours.iter().take(5).cloned().collect(),
+                ends: [degrees(now.high), degrees(now.low)],
+                hours: l.ahead.hours.iter().take(HOURS).cloned().collect(),
             };
             let turn = chips::Turn { first: &mut 0, drawn_first: &mut 0, flow: &mut self.flow };
             return chips::draw(ctx, surface, look, &[chip], turn).map(|s| s.drawn);
@@ -526,8 +590,12 @@ impl Widget for WeatherWidget {
                     days: self.look.ahead.days.clone(),
                     note: self.look.stale.then(|| self.why()),
                     bare: self.glass,
+                    more: self.look.ahead.now.clone(),
+                    picked: crate::cards::weather_picked(),
                 };
-                vec![Entry::Card { id: None, card: crate::cards::Card::Weather(card) }]
+                let card = crate::cards::Card::Weather(card);
+                let spots = card.spots();
+                std::iter::once(Entry::Card { id: None, card }).chain(spots.into_iter().map(Entry::Spot)).collect()
             }
             None => vec![Entry::Header(self.look.city.clone()), Entry::Label(crate::lang::t("Waiting for the weather\u{2026}").into())],
         };
@@ -618,9 +686,54 @@ mod tests {
     }
 
     #[test]
+    fn a_forecast_says_more_about_now_each_hour_and_each_day() {
+        let json = br#"{"current":{"time":"2026-12-23T18:15","apparent_temperature":6.6,"relative_humidity_2m":71,"wind_speed_10m":12.4},
+            "hourly_units":{"wind_speed_10m":"mp/h"},
+            "hourly":{"time":["2026-12-23T18:00","2026-12-23T19:00"],"temperature_2m":[9,8],"weather_code":[0,61],"is_day":[0,0],
+                "apparent_temperature":[7,5],"precipitation_probability":[10,80],"wind_speed_10m":[12,14],"relative_humidity_2m":[70,75]},
+            "daily":{"time":["2026-12-23"],"temperature_2m_max":[12],"temperature_2m_min":[7],"weather_code":[61],
+                "precipitation_probability_max":[90],"wind_speed_10m_max":[20],"sunrise":["2026-12-23T06:41"],"sunset":["2026-12-23T16:44"]}}"#;
+        let ahead = parse_ahead(json, |t| t[11..].to_string(), |t| t.to_string()).unwrap();
+        let values = |m: &[(String, String)]| m.iter().map(|x| x.1.clone()).collect::<Vec<_>>();
+        assert_eq!(values(&ahead.now), ["7\u{b0}", "10%", "12 mph", "71%"]);
+        assert_eq!(values(&ahead.hours[0].more), ["5\u{b0}", "80%", "14 mph", "75%"]);
+        assert_eq!(values(&ahead.days[0].more), ["12\u{b0}", "7\u{b0}", "90%", "20 mph", "06:41", "16:44"]);
+    }
+
+    #[test]
     fn city_goes_into_the_address_safely() {
         assert_eq!(place_url("New York"), "https://geocoding-api.open-meteo.com/v1/search?name=New%20York&count=1");
         assert_eq!(place_url("Zürich&x"), "https://geocoding-api.open-meteo.com/v1/search?name=Z%C3%BCrich%26x&count=1");
+    }
+
+    #[test]
+    fn the_reader_sleeps_until_a_fetch_is_due() {
+        let now = Instant::now();
+        let dubai = ("Dubai".to_string(), false);
+        let mut st = State { want: dubai.clone(), ..Default::default() };
+        assert!(st.due_in(now).is_zero(), "never fetched");
+        (st.got_for, st.fetched) = (dubai, Some(now));
+        assert_eq!(st.due_in(now), EVERY);
+        assert_eq!(st.due_in(now + Duration::from_secs(60)), EVERY - Duration::from_secs(60));
+        assert!(st.due_in(now + EVERY).is_zero());
+        (st.failed, st.misses) = (true, 1);
+        assert_eq!(st.due_in(now), super::super::retry_after(1), "sooner after a failure");
+        st.want.1 = true;
+        assert!(st.due_in(now).is_zero(), "at once in another unit");
+    }
+
+    #[test]
+    fn an_hour_ahead_that_changes_is_drawn_again() {
+        #[allow(clippy::needless_update)]
+        let hour = |high: f32, code| Ahead { name: "7 PM".into(), code, day: true, high, ..Default::default() };
+        let was = [hour(21.2, 1), hour(20.0, 1)];
+        // The temperature or the sky of a later hour, which the hint about rain says nothing of.
+        assert_ne!(hours_drawn(&was), hours_drawn(&[hour(21.2, 1), hour(18.0, 1)]));
+        assert_ne!(hours_drawn(&was), hours_drawn(&[hour(21.2, 1), hour(20.0, 3)]));
+        // Nothing seen changes: it isn't drawn for that.
+        assert_eq!(hours_drawn(&was), hours_drawn(&[hour(21.4, 1), hour(20.1, 1)]));
+        let more = [hour(21.2, 1), hour(21.2, 1), hour(21.2, 1), hour(21.2, 1), hour(21.2, 1), hour(3.0, 71)];
+        assert_eq!(hours_drawn(&more), hours_drawn(&more[..5]));
     }
 
     #[test]

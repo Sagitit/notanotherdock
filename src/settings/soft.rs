@@ -190,10 +190,7 @@ impl Pen<'_> {
     }
 
     fn line(&self, r: D2D_RECT_F, round: f32, width: f32, c: D2D1_COLOR_F, a: f32) -> Result<()> {
-        let h = width / 2.0;
-        let r = rect(r.left + h, r.top + h, r.right - h, r.bottom - h);
-        let round = round.min((r.bottom - r.top) / 2.0);
-        unsafe { self.ctx.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: round, radiusY: round }, &self.brush(c, a)?, width, None) };
+        unsafe { self.ctx.DrawRoundedRectangle(&crate::gfx::ring(r, round, width), &self.brush(c, a)?, width, None) };
         Ok(())
     }
 

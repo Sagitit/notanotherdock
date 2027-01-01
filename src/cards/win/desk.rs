@@ -586,6 +586,11 @@ fn weather(s: &Sheet, look: Look, w: &Weather, size: Size, h: f32) -> Result<()>
         Look::Tiles => s.fill(rect(l, pad, r, hero_foot), 3.0, BLUE, 1.0)?,
         _ => {}
     }
+    match look {
+        Look::Board => s.motion(w.code, w.day, rect(l, pad, r, h - pad), 4.0, false)?,
+        Look::Tiles => s.motion(w.code, w.day, rect(l, pad, r, hero_foot), 3.0, false)?,
+        _ => s.motion(w.code, w.day, rect(0.0, 0.0, s.w, h), 8.0, !s.dark())?,
+    }
     let art = |code: u32, day: bool, x: f32, y: f32, k: f32| if look == Look::Flyouts { s.sign(code, day, x, y, k) } else { s.sky(code, day, x, y, k, false) };
     let x = l + 8.0;
     if size == Size::Small {

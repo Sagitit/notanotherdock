@@ -56,7 +56,7 @@ impl Dock {
         if look.liquid && self.visuals.liquid.is_some() {
             self.liquid_lens(&plate, &mask, r, m.s)?;
         } else if let (true, Some(mica)) = (look.mica, self.visuals.mica.as_ref()) {
-            self.copy_body(&plate, &mask, &mica.cast()?)?;
+            self.copy_body(&plate, &mask, &mica.cast()?, 0)?;
         } else if look.blur && self.visuals.liquid.is_some() {
             self.steady_body(&plate, &mask)?;
         } else if look.blur || (look.mica && self.cfg.layout.dock_edge.side()) {
@@ -123,69 +123,46 @@ impl Dock {
     }
 
     /// Liquid glass's body: the live copy of the screen behind this piece of glass, bent near
-    /// its edges like thick glass (see `gfx::bend`). The patch follows the piece as it grows and slides, worked out by the
-    /// compositor every frame.
+    /// its edges like thick glass (see `slab` and `bevel`). It follows the piece as it grows and slides,
+    /// worked out by the compositor every frame.
     fn liquid_lens(&self, plate: &ContainerVisual, mask: &CompositionBrush, r: f32, s: f32) -> Result<()> {
-        let (Some(liquid), Some(g)) = (self.visuals.liquid.as_ref(), self.visuals.g.as_ref()) else { return Ok(()) };
-        let c = &self.gfx.compositor;
-        // How far in from the edge the glass bends light from, and how wide the bent band is.
-        // Preserve an undistorted centre even for short, highly rounded pills.
-        let half = self.metrics().plate_h * 0.5;
-        let band = (r * 0.8).max(6.0*s).min(half*0.64).max(1.);
-        let depth = crate::gfx::bend_depth(band, self.cfg.appearance.liquid_bend * s);
-        // On a dock along the bottom: the live copy, flat, fixed to the screen however the piece
-        // moves. It's all of the glass but the rim, which the lens draws over it (a plain copy
-        // is light work for Windows in every frame; the bend it did itself wasn't).
-        if !self.cfg.layout.dock_edge.side() {
-            let body = self.copy_body(plate, mask, &liquid.visual.cast()?)?;
-            // The bend for while the dock widens or slides: Windows draws it, until the lens's
-            // picture is on the piece again. (Beyond the window's edge there's nothing to pull
-            // in: the flat copy shows there.)
-            let size = plate.Size()?;
-            let (band, out) = crate::lens::moving_rim(r, size.X.max(4.0 * r), size.Y.max(4.0 * r), s, self.cfg.appearance.liquid_bend);
-            let edge = (|| -> Result<SpriteVisual> {
-                let patch = c.CreateVisualSurface()?;
-                patch.SetSourceVisual(&liquid.visual)?;
-                for (prop, expr) in [
-                    ("SourceOffset", format!("Vector2(w.Offset.X + p.Offset.X + p.TransformMatrix._41 - {out} * p.TransformMatrix._11, w.Offset.Y + p.Offset.Y + p.TransformMatrix._42 - {out} * p.TransformMatrix._22)")),
-                    ("SourceSize", format!("Vector2((p.Size.X + {0}) * p.TransformMatrix._11, (p.Size.Y + {0}) * p.TransformMatrix._22)", 2.0 * out)),
-                ] {
-                    let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
-                    ex.SetReferenceParameter(&HSTRING::from("p"), plate)?;
-                    ex.SetReferenceParameter(&HSTRING::from("w"), &self.gfx.root)?;
-                    patch.StartAnimation(&HSTRING::from(prop), &ex)?;
-                }
-                crate::gfx::rim(c, plate, &patch, band, out, mask)
-            })();
-            let edge = edge.inspect_err(|e| crate::health::log(&format!("liquid glass: the dock's edge can't bend on the move: {}", e.message()))).ok();
-            crate::lens::add(c, self.hwnd, plate, &body, edge, crate::lens::Kind::Dock, r, s, &[&self.gfx.root]);
+        if self.visuals.liquid.is_none() {
             return Ok(());
         }
-        let patch = c.CreateVisualSurface()?;
-        patch.SetSourceVisual(&liquid.visual)?;
-        // (A side dock has the bend alone, done by Windows. The picture is for where the dock
-        // rests, also while it slides: working the bend out anew in every frame costs too much.)
-        for (prop, expr) in [
-            ("SourceOffset", format!("Vector2(w.RestX + p.Offset.X + p.TransformMatrix._41 + {depth} * p.TransformMatrix._11, w.RestY + p.Offset.Y + p.TransformMatrix._42 + {depth} * p.TransformMatrix._22)")),
-            ("SourceSize", format!("Vector2(Max(p.Size.X - {0}, 1) * p.TransformMatrix._11, Max(p.Size.Y - {0}, 1) * p.TransformMatrix._22)", 2.0 * depth)),
-        ] {
-            let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
-            ex.SetReferenceParameter(&HSTRING::from("p"), plate)?;
-            ex.SetReferenceParameter(&HSTRING::from("w"), g)?;
-            patch.StartAnimation(&HSTRING::from(prop), &ex)?;
-        }
+        let c = &self.gfx.compositor;
         let body = c.CreateSpriteVisual()?;
-        body.SetBrush(&crate::gfx::bend(c, plate, &patch, band, depth, mask)?)?;
         body.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
         plate.Children()?.InsertAtTop(&body)?;
+        let bent = Bent { plate: plate.clone(), body, edge: Default::default(), mask: mask.clone(), r, s };
+        self.bend(&bent)?;
+        crate::rim::sheen(&self.gfx, &plate.Children()?, &bent.body, (r, s, self.cfg.glass().light, self.cfg.layout.dock_edge), &|_| {})?;
+        self.visuals.bent.borrow_mut().push(bent);
         Ok(())
+    }
+
+    /// Where on the copy of the screen (see `liquid`) a piece is that lies at `x`, `y` on the dock, and
+    /// how large it is there: `scale` to one, as a dock at the side can be made smaller to fit.
+    fn on_copy(&self, [x, y]: [&str; 2], [w, h]: [&str; 2], pad: i32) -> ([String; 2], [String; 2]) {
+        if self.cfg.layout.dock_edge.side() {
+            ([format!("({x}) * g.RailK + {pad}"), format!("({y}) * g.RailK + g.RailV + {pad}")], [format!("({w} * g.RailK)"), format!("({h} * g.RailK)")])
+        } else {
+            ([format!("{x} + {pad}"), format!("{y} + {pad}")], [w.into(), h.into()])
+        }
+    }
+
+    /// Tells the glass how much smaller a dock at the side is drawn.
+    pub(super) fn rail_for_glass(&self) {
+        if let Some(g) = &self.visuals.g {
+            let _ = g.InsertScalar(h!("RailK"), self.rail_scale);
+            let _ = g.InsertScalar(h!("RailV"), self.depth() as f32 * (1.0 - self.rail_scale));
+        }
     }
 
     /// True when the dock draws its blur from its own copy of the screen: liquid glass, or
     /// any blurred look with steady blur on (Windows' blur flickers on some graphics cards).
     pub(super) fn self_blur(&self) -> bool {
         let look = self.cfg.glass();
-        !self.cfg.layout.dock_edge.side() && (look.liquid || (look.blur && self.cfg.appearance.steady_blur))
+        look.liquid || (look.blur && self.cfg.appearance.steady_blur)
     }
 
     /// Mica's picture: the display's wallpaper, blurred, placed where the display sits
@@ -243,22 +220,26 @@ impl Dock {
     /// (no bending), so it looks like Windows' blur but can't flicker.
     fn steady_body(&self, plate: &ContainerVisual, mask: &CompositionBrush) -> Result<()> {
         let Some(liquid) = self.visuals.liquid.as_ref() else { return Ok(()) };
-        self.copy_body(plate, mask, &liquid.visual.cast()?).map(drop)
+        self.copy_body(plate, mask, &liquid.visual.cast()?, liquid.pad)
     }
 
-    /// A piece of glass filled with the part of `source` (laid out like the dock window)
-    /// behind it, following the piece as it grows, slides and is squashed (see `squash.rs`).
-    fn copy_body(&self, plate: &ContainerVisual, mask: &CompositionBrush, source: &Visual) -> Result<SpriteVisual> {
+    /// A piece of glass filled with the part of `source` (laid out like the dock window, with
+    /// `pad` pixels more all round) behind it, following the piece as it grows, slides and is squashed (see `squash.rs`).
+    fn copy_body(&self, plate: &ContainerVisual, mask: &CompositionBrush, source: &Visual, pad: i32) -> Result<()> {
         let c = &self.gfx.compositor;
+        let ([x, y], [w, h]) = self.on_copy(["w.Offset.X + p.Offset.X + p.TransformMatrix._41", "w.Offset.Y + p.Offset.Y + p.TransformMatrix._42"], ["p.Size.X * p.TransformMatrix._11", "p.Size.Y * p.TransformMatrix._22"], pad);
         let patch = c.CreateVisualSurface()?;
         patch.SetSourceVisual(source)?;
         for (prop, expr) in [
-            ("SourceOffset", "Vector2(w.Offset.X + p.Offset.X + p.TransformMatrix._41, w.Offset.Y + p.Offset.Y + p.TransformMatrix._42)"),
-            ("SourceSize", "Vector2(p.Size.X * p.TransformMatrix._11, p.Size.Y * p.TransformMatrix._22)"),
+            ("SourceOffset", format!("Vector2({x}, {y})")),
+            ("SourceSize", format!("Vector2({w}, {h})")),
         ] {
             let ex = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
             ex.SetReferenceParameter(&HSTRING::from("p"), plate)?;
             ex.SetReferenceParameter(&HSTRING::from("w"), &self.gfx.root)?;
+            if let Some(g) = self.visuals.g.as_ref().filter(|_| self.cfg.layout.dock_edge.side()) {
+                ex.SetReferenceParameter(h!("g"), g)?;
+            }
             patch.StartAnimation(&HSTRING::from(prop), &ex)?;
         }
         let picture = c.CreateSurfaceBrushWithSurface(&patch)?;
@@ -269,8 +250,30 @@ impl Dock {
         shaped.SetMask(mask)?;
         body.SetBrush(&shaped)?;
         body.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
-        plate.Children()?.InsertAtTop(&body)?;
-        Ok(body)
+        plate.Children()?.InsertAtTop(&body)
+    }
+
+    /// Fills a piece of the dock's glass with what's behind it, bent as the settings say.
+    fn bend(&self, b: &Bent) -> Result<()> {
+        let Some(liquid) = self.visuals.liquid.as_ref() else { return Ok(()) };
+        let (at, scale) = self.on_copy(["w.Offset.X + q.Offset.X + q.TransformMatrix._41", "w.Offset.Y + q.Offset.Y + q.TransformMatrix._42"], ["q.TransformMatrix._11", "q.TransformMatrix._22"], liquid.pad);
+        let mut with = vec![("w", self.gfx.root.cast()?)];
+        if let Some(g) = self.visuals.g.as_ref().filter(|_| self.cfg.layout.dock_edge.side()) {
+            with.push(("g", g.cast()?));
+        }
+        let place = crate::slab::Place { at, scale: [&scale[0], &scale[1]], with };
+        let size = (4.0 * b.r, self.metrics().plate_h);
+        *b.edge.borrow_mut() = crate::bevel::fill(&self.gfx.compositor, &b.body, &b.plate, &liquid.visual, &place, (b.r, size, b.s), self.cfg.appearance.liquid_bend, &|part| crate::rim::cut(&self.gfx, b.r, &b.mask, part, &|_| {}), Default::default())?;
+        Ok(())
+    }
+
+    /// Every piece of the dock's glass again, bent as the slider is now.
+    pub(super) fn rebend(&self) {
+        for b in self.visuals.bent.borrow().iter() {
+            if let Err(e) = self.bend(b) {
+                crate::health::log(&format!("the glass couldn't be bent again: {}", e.message()));
+            }
+        }
     }
 
     /// The light on the edge of a piece of liquid glass. On the dock's own pieces (`follow`) it
@@ -294,11 +297,21 @@ impl Dock {
         }
     }
 
+    /// A light on the glass's edge goes along with the pointer (see `light_edge`).
+    pub(super) fn light_follows(&self) -> bool {
+        let shines = self.visuals.shines.borrow().iter().any(|p| p.follow);
+        shines && self.lit_by_pointer(&crate::material::of(crate::material::Part::Dock, &self.cfg))
+    }
+
+    fn lit_by_pointer(&self, material: &crate::material::Material) -> bool {
+        material.follow && material.rim > 0.0 && !self.cfg.animation.reduce_motion
+    }
+
     fn light_edge(&self, on: &ContainerVisual, plate: &ContainerVisual, r: f32, s: f32, follow: bool) -> Result<()> {
         let material = crate::material::of(crate::material::Part::Dock, &self.cfg);
         let rim = material.rim / 100.0;
-        crate::rim::lit_edge(&self.gfx, &on.Children()?, r, s, rim, &|_| {})?;
-        let Some(g) = self.visuals.g.as_ref().filter(|_| follow && material.follow && rim > 0.0 && !self.cfg.animation.reduce_motion) else { return Ok(()) };
+        crate::rim::lit_edge(&self.gfx, &on.Children()?, r, s, (rim, self.cfg.glass().light, self.cfg.layout.dock_edge), &|_| {})?;
+        let Some(g) = self.visuals.g.as_ref().filter(|_| follow && self.lit_by_pointer(&material)) else { return Ok(()) };
         let c = &self.gfx.compositor;
         let reach = self.metrics().plate_h;
         let light = c.CreateRadialGradientBrush()?;
@@ -440,7 +453,6 @@ impl Dock {
     /// Redraws the status area; if its width changed, the dock re-lays itself out around it.
     pub fn redraw_status(&mut self) {
         self.draw_status_now();
-        self.place_lenses();
     }
 
     fn draw_status_now(&mut self) {
@@ -692,7 +704,7 @@ impl Dock {
     }
 
     pub fn sync_liquid(&mut self) {
-        let paused = (self.visibility.stowed || self.visibility.hidden) && !crate::liquid::popups_showing() && !crate::topbar::glass_showing(self.monitor);
+        let paused = (self.visibility.stowed || self.visibility.hidden) && !crate::liquid::popups_showing(self.monitor) && !crate::topbar::glass_showing(self.monitor);
         if let Some(l) = self.visuals.liquid.as_mut() {
             l.set_paused(paused);
         }

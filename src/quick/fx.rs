@@ -271,6 +271,11 @@ impl<K: Copy + PartialEq> Moves<K> {
         self.going.iter().any(|x| x.2.elapsed().as_secs_f32() * 1000.0 < x.3)
     }
 
+    /// What's moving now.
+    pub fn busy_ones(&self) -> impl Iterator<Item = K> + '_ {
+        self.going.iter().filter(|x| x.2.elapsed().as_secs_f32() * 1000.0 < x.3).map(|x| x.0)
+    }
+
     pub fn clear(&mut self) {
         self.going.clear();
     }

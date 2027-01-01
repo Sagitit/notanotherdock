@@ -189,6 +189,26 @@ impl Cached {
 
 thread_local! {
     static SNAPS: RefCell<FrameCache> = RefCell::new(FrameCache::default());
+    /// The dock's own settings window as the screen showed it when it went, glass and all: which
+    /// window, and its picture. Only for the effect, in memory only, and let go of once it's back.
+    static OWN_LOOK: RefCell<Option<(isize, Arc<Snap>)>> = const { RefCell::new(None) };
+}
+
+/// `look` is the settings window `hwnd` off the screen: the effect plays that (see `OWN_LOOK`).
+pub fn keep_own_look(hwnd: HWND, look: Arc<Snap>) {
+    OWN_LOOK.set(Some((hwnd.0 as isize, look)));
+}
+
+/// The settings window looks different now: its colours or its glass changed.
+pub fn forget_own_look() {
+    OWN_LOOK.set(None);
+}
+
+/// The look kept of `hwnd`, if it's the settings window. On the screen it can change any moment;
+/// minimized it doesn't, however long that lasts.
+fn own_look(hwnd: HWND) -> Option<Arc<Snap>> {
+    OWN_LOOK.with_borrow(|l| l.as_ref().filter(|(h, _)| *h == hwnd.0 as isize).map(|(_, s)| s.clone()))
+        .filter(|s| s.taken.elapsed() < ANIMATION_AGE || unsafe { IsIconic(hwnd) }.as_bool())
 }
 
 pub fn get(hwnd: HWND) -> Option<Arc<Snap>> {
@@ -218,12 +238,18 @@ fn load_preview(hwnd: HWND, pid: u32) -> Option<Arc<Snap>> {
 
 /// Recovery images are for previews. A stale frame would flash over the live app.
 pub fn animation_frame(hwnd: HWND) -> Option<Arc<Snap>> {
+    if let Some(look) = own_look(hwnd) { return Some(look); }
+    if unsafe { IsIconic(hwnd) }.as_bool() && crate::apps::is_dock_settings(hwnd) {
+        // Nobody else can ask it for a picture, and it can draw one without being on the screen.
+        return crate::settings::snapshot(hwnd).map(Arc::new);
+    }
     SNAPS.with(|cache| cache.borrow().animation(hwnd.0 as isize, owner_pid(hwnd)))
         .filter(|frame| crate::premin::current(hwnd, frame.taken))
 }
 
 /// The picture to minimize `hwnd` with (see `FrameCache::minimizing`).
 pub fn minimize_frame(hwnd: HWND) -> Option<Arc<Snap>> {
+    if let Some(look) = own_look(hwnd) { return Some(look); }
     SNAPS.with(|cache| cache.borrow().minimizing(hwnd.0 as isize, owner_pid(hwnd)))
         .filter(|frame| crate::premin::current(hwnd, frame.taken))
 }
@@ -313,6 +339,7 @@ pub fn can_play(hwnd: HWND) -> bool {
 /// `hwnd` has come back from being minimized.
 pub fn restored(hwnd: HWND) {
     let pid = owner_pid(hwnd);
+    if OWN_LOOK.with_borrow(|l| l.as_ref().is_some_and(|(h, _)| *h == hwnd.0 as isize)) { forget_own_look(); }
     SNAPS.with(|s| s.borrow_mut().back(hwnd.0 as isize, pid));
     publish_playable();
 }
@@ -325,6 +352,24 @@ fn cached(hwnd: HWND, pid: u32) -> Option<Arc<Snap>> {
 /// fresh: a window can change with nobody touching it (a video, a progress bar).
 pub fn freshness(_hwnd: HWND, snap: &Snap) -> Duration {
     snap.taken.elapsed()
+}
+
+#[test]
+fn the_settings_windows_own_look_lasts_while_it_is_minimized() {
+    use windows::core::w;
+    unsafe {
+        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!(""), WS_POPUP, 0, 0, 200, 100, None, None, None, None).unwrap();
+        let Some(old) = Instant::now().checked_sub(Duration::from_secs(60)) else { return };
+        let look = Arc::new(Snap { pixels: vec![9; 200 * 100 * 4], w: 200, h: 100, taken: old, inset: (0, 0, 0, 0), dark: true, no_border: true, shadow: true });
+        keep_own_look(hwnd, look.clone());
+        assert!(own_look(hwnd).is_none(), "on the screen it may have changed since");
+        let _ = ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+        assert!(own_look(hwnd).is_some_and(|s| Arc::ptr_eq(&s, &look)));
+        assert!(own_look(HWND::default()).is_none());
+        restored(hwnd);
+        assert!(own_look(hwnd).is_none(), "let go of once it's back");
+        DestroyWindow(hwnd).unwrap();
+    }
 }
 
 /// Drop snapshots of windows that no longer exist.
@@ -731,6 +776,14 @@ pub fn screen_frame(hwnd: HWND, dock: HWND) -> Option<Arc<Snap>> {
         let mut area = RECT::default();
         DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut area as *mut _ as *mut _,
             std::mem::size_of::<RECT>() as u32).ok()?;
+        if IsZoomed(hwnd).as_bool() {
+            // Maximized, its edges can lie a little past the display's.
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+                let m = mi.rcMonitor;
+                area = RECT { left: area.left.max(m.left), top: area.top.max(m.top), right: area.right.min(m.right), bottom: area.bottom.min(m.bottom) };
+            }
+        }
         // All of it on the screen: it may be spread over two displays.
         let displays: Vec<RECT> = crate::dock::list_displays().iter().map(|d| d.rect).collect();
         if !on_displays(area, &displays) { return None; }
@@ -773,17 +826,21 @@ pub fn screen(area: RECT, dock: HWND) -> Option<Snap> {
     unsafe {
         // The live dock slides independently above the restore cover. Capturing
         // its pixels here would leave a second, stationary dock behind it.
-        let mut bounds = RECT::default();
-        let mut affinity = 0;
-        let exclude = GetWindowRect(dock, &mut bounds).is_ok()
-            && bounds.left < area.right && bounds.right > area.left
-            && bounds.top < area.bottom && bounds.bottom > area.top
-            && GetWindowDisplayAffinity(dock, &mut affinity).is_ok()
-            && affinity == WDA_NONE.0
-            && SetWindowDisplayAffinity(dock, WDA_EXCLUDEFROMCAPTURE).is_ok();
-        if exclude { let _ = DwmFlush(); }
+        // The top bars stay above the cover as well.
+        let bars = if dock.is_invalid() { Vec::new() } else { crate::topbar::windows() };
+        let left_out: Vec<HWND> = std::iter::once(dock).chain(bars).filter(|&w| {
+            let (mut bounds, mut affinity) = (RECT::default(), 0);
+            GetWindowRect(w, &mut bounds).is_ok()
+                && bounds.left < area.right && bounds.right > area.left
+                && bounds.top < area.bottom && bounds.bottom > area.top
+                && IsWindowVisible(w).as_bool()
+                && GetWindowDisplayAffinity(w, &mut affinity).is_ok()
+                && affinity == WDA_NONE.0
+                && SetWindowDisplayAffinity(w, WDA_EXCLUDEFROMCAPTURE).is_ok()
+        }).collect();
+        if !left_out.is_empty() { let _ = DwmFlush(); }
         let frame = grab(GetDesktopWindow(), Some(area));
-        if exclude { let _ = SetWindowDisplayAffinity(dock, WDA_NONE); }
+        for w in left_out { let _ = SetWindowDisplayAffinity(w, WDA_NONE); }
         frame
     }
 }
@@ -984,6 +1041,18 @@ pub fn capture_before_minimize(hwnd: HWND, notify: HWND, msg: u32, wait: Duratio
     // Do not wait for a capture that will never be queued.
     if !CAPTURE_WINDOWS.load(Ordering::Relaxed) { return false; }
     if crate::apps::is_dock_settings(hwnd) {
+        // What it draws itself has no glass behind it, and would flash dark as the effect starts.
+        // (The press on its minimize button may have copied it off the screen already.)
+        if own_look(hwnd).is_none_or(|s| s.taken.elapsed() > CLICK) {
+            let dock = crate::dock::restore_spot(hwnd).map_or(HWND::default(), |(_, dock)| dock);
+            match screen_frame(hwnd, dock) {
+                Some(look) => {
+                    crate::settings::on_screen(hwnd, &look);
+                    keep_own_look(hwnd, look);
+                }
+                None => forget_own_look(),
+            }
+        }
         return keep_ready(hwnd,owner_pid(hwnd),crate::settings::snapshot(hwnd),false);
     }
     let now = Instant::now();

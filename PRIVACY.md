@@ -4,9 +4,13 @@
 
 Not Another Dock stores its settings and pinned apps in your Windows user profile. The dock uses Windows APIs to display apps, window previews, and system controls. Not Another Dock does not transmit your pinned apps or window previews.
 
-On the bottom dock, Liquid glass and Steady blur use Windows screen capture to draw what’s behind the dock and its pop-ups. A display frame can include other windows and sensitive information. The dock processes these pictures in memory on your PC. It doesn’t save them to disk or send them anywhere. The dock and affected pop-ups can be missing from screenshots and recordings. Turn on **Settings → Appearance → Background → Show the dock in recordings** to use your wallpaper instead of live screen capture for these effects.
+Liquid glass and Steady blur use Windows screen capture to draw what’s behind the dock and its pop-ups. A display frame can include other windows and sensitive information. The dock processes these pictures in memory on your PC. It doesn’t save them to disk or send them anywhere. The dock and affected pop-ups can be missing from screenshots and recordings. Turn on **Settings → Appearance → Background → Show the dock in recordings** to use your wallpaper instead of live screen capture for these effects.
+
+With the top bar and **Match the maximized window** on (the default), the dock reads the colours of a thin strip just below the bar while a window is maximized. It keeps only those colours, in memory. Turn it off in **Settings → Appearance → Top bar**.
 
 Quick Settings reads active connection information from Windows to show your Wi-Fi network name. The name stays on your PC.
+
+Opening the Wi-Fi list in Quick Settings asks Windows for the networks nearby and the ones it has saved. Windows treats that list as location information and can ask for your permission first. The dock never brings up that question until you click **Allow location**. A password you type there goes straight to Windows to join the network. The dock doesn't save it, and doesn't read the passwords Windows has saved. Opening the Bluetooth list reads the names and levels of your paired devices. None of this leaves your PC.
 
 If you allow notification access in Windows, the dock reads your notifications to show them. It does not send them anywhere. The battery widget reads the levels Windows holds for connected Bluetooth devices, and those BatteryHub tracks if you use it. Device names you give or choose to show are saved in your settings.
 

@@ -100,6 +100,9 @@ pub struct AppearanceConfig {
     pub liquid_bend: f32,
     pub liquid_rim: f32,
     pub liquid_dark: f32,
+    /// Its bent edge is drawn by a shader (`bevel`). Off, Windows alone bends it (`slab`). Not in
+    /// Settings: a way back.
+    pub liquid_shader: bool,
     /// The light on the glass's edge gathers near the pointer and follows it along the dock.
     pub liquid_follow: bool,
     /// One Liquid glass for every part of the dock. Off: `liquid_parts` counts.
@@ -130,6 +133,7 @@ impl Default for AppearanceConfig {
             liquid_bend: 24.0,
             liquid_rim: 65.0,
             liquid_dark: 12.0,
+            liquid_shader: true,
             liquid_follow: true,
             liquid_same: true,
             liquid_parts: Default::default(),
@@ -551,6 +555,9 @@ pub struct BarConfig {
     /// The dock's copy of the person's own picture for it.
     #[serde(rename = "bar_picture")]
     pub picture: String,
+    /// Takes on a maximized window's own look.
+    #[serde(rename = "bar_match")]
+    pub match_window: bool,
     #[serde(rename = "bar_search")]
     pub search: bool,
     #[serde(rename = "bar_window_menu")]
@@ -569,7 +576,7 @@ pub struct BarConfig {
 
 impl Default for BarConfig {
     fn default() -> Self {
-        Self { style: "clear".into(), size: "medium".into(), icon: "dock".into(), picture: String::new(), search: true, window_menu: true, date: true, language: true, language_name: false, widgets: Default::default() }
+        Self { style: "clear".into(), size: "medium".into(), icon: "dock".into(), picture: String::new(), match_window: true, search: true, window_menu: true, date: true, language: true, language_name: false, widgets: Default::default() }
     }
 }
 

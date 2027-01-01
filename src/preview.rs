@@ -554,7 +554,7 @@ impl Preview {
 
         unsafe {
             let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, win_x, win_y, win_w, win_h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            crate::liquid::refresh();
+            crate::liquid::refresh_one(self.hwnd);
         }
         if restyle {
             let r = if soft { 18.0 } else { 8.0 } * dock_gfx_scale();
@@ -744,7 +744,6 @@ impl Preview {
 
     fn place_panel(&mut self, now: [f32; 4]) {
         self.now = now;
-        crate::lens::panel_at(self.hwnd, now);
         let _ = self.panel.SetOffset(v3(now[0], now[1], 0.0));
         let _ = self.panel.SetSize(v2(now[2], now[3]));
     }

@@ -413,7 +413,7 @@ impl Watch {
                     let logged = if a.stage > 0 { a.stage_done } else { a.download_done };
                     let fresh = self.disk.get(&id).filter(|(at,phase,_)| *phase == a.phase
                         && at.elapsed() < std::time::Duration::from_secs(15)).map(|(_,_,b)| *b);
-                    let (on_disk,saved) = if logged > 0 || lib.is_empty() || !super::dock_shown() {
+                    let (on_disk,saved) = if logged > 0 || lib.is_empty() || !super::seen(WidgetId::Steam) {
                         self.scans.remove(&id);
                         (None,0)
                     } else if let Some(value) = fresh { value } else {
@@ -426,7 +426,7 @@ impl Watch {
                         let result = if saved > 0 { ScanStep::Done(None) } else {
                             self.scans.entry(id).or_insert_with(|| DiskScan {
                                 pending: vec![root.join("downloading").join(id.to_string())], ..Default::default()
-                            }).step(|| WATCH.load(Ordering::Relaxed) && super::dock_shown())
+                            }).step(|| WATCH.load(Ordering::Relaxed) && super::seen(WidgetId::Steam))
                         };
                         match result {
                             ScanStep::Pending => (None,0),
@@ -535,7 +535,7 @@ fn start() {
                     return;
                 }
             }
-            if !super::dock_shown() {
+            if !super::seen(WidgetId::Steam) {
                 if let Some(w) = &mut watch { w.scans.clear(); }
                 std::thread::sleep(Duration::from_secs(3));
                 continue;
@@ -635,19 +635,11 @@ impl Widget for SteamWidget {
             Phase::Downloading => super::files::size_text(first.done),
             p => p.label().to_string(),
         };
-        if ctx.cfg.layout.dock_edge.side() {
-            let detail = if known {
-                super::paint::Detail::Meter(first.frac, (0.40, 0.65, 1.0))
-            } else { super::paint::Detail::Plain };
-            let rate = if first.speed > 0 { format!("{}/s", super::files::size_text(first.speed)) } else { crate::lang::t("Waiting").into() };
-            return super::paint::rail_details(ctx, surface, "\u{E896}", Face::Icon, &status, 0, detail,
-                &[(crate::lang::t("Download"), &first.name), (crate::lang::t("Speed"), &rate)]);
-        }
         if let Some(look) = ctx.cfg.dock_look() {
             use crate::cards::win::chips;
             let chip = chips::Chip::Load {
                 pic: first.icon.clone(), badge: first.badge.clone(), name: names(&first).swap_remove(0), value: status,
-                detail: if first.speed > 0 { format!("{}/s", super::files::size_text(first.speed)) } else { String::new() },
+                detail: if first.speed > 0 { format!("{}/s", super::files::size_text(first.speed)) } else if ctx.cfg.layout.dock_edge.side() { crate::lang::t("Waiting").into() } else { String::new() },
                 full: (known || first.phase != Phase::Downloading).then_some(match first.phase { Phase::Downloading => first.frac, Phase::Preparing => 0.0, _ => 1.0 }),
                 more: self.downloads.len() - 1,
             };

@@ -89,12 +89,14 @@ impl View<'_> {
         if !page.new.is_empty() {
             sections.push(Section { header: Some(crate::lang::t("New since you last looked")), rows: vec![wall("wp_new", walls::Wall::Tiles(page.new))] });
         }
-        let mut pictures = Vec::new();
-        pictures.push(match page.empty {
-            Some((title, desc)) => none("wp_all", title, desc),
-            None => wall("wp_all", walls::Wall::Tiles(page.shown)),
-        });
-        sections.push(Section { header: None, rows: pictures });
+        // (Nothing under the new ones when they are all there is.)
+        let pictures = match page.empty {
+            Some((title, desc)) => Some(none("wp_all", title, desc)),
+            None => (!page.shown.is_empty()).then(|| wall("wp_all", walls::Wall::Tiles(page.shown))),
+        };
+        if let Some(pictures) = pictures {
+            sections.push(Section { header: None, rows: vec![pictures] });
+        }
         sections.push(Section { header: None, rows: vec![row("wp_clear", "\u{E74D}", crate::lang::t("Kept on this PC"), &page.disk, Button(crate::lang::t("Remove unused")))] });
         Page { cards: Vec::new(), sections }
     }
@@ -289,6 +291,7 @@ impl View<'_> {
                         rows: vec![
                             row("bar_style", "\u{E771}", crate::lang::t("Style"), crate::lang::t("Clear shows your wallpaper as it is. Progressive blur fades out towards the lower edge."), Choice(vec![("clear".into(), crate::lang::t("Clear").into()), ("blur".into(), crate::lang::t("Blur").into()), ("progressive".into(), crate::lang::t("Progressive blur").into()), ("solid".into(), crate::lang::t("Solid").into())])),
                             row("bar_size", "\u{E740}", crate::lang::t("Size"), crate::lang::t("Its height, and how big the words and pictures in it are"), Choice(vec![("small".into(), crate::lang::t("Small").into()), ("medium".into(), crate::lang::t("Medium").into()), ("large".into(), crate::lang::t("Large").into())])),
+                            row("bar_match", "\u{E790}", crate::lang::t("Match the maximized window"), crate::lang::t("The bar takes on its colour or blur, so the two look like one"), Toggle),
                         ],
                     },
                     Section {
@@ -780,7 +783,7 @@ impl View<'_> {
                 }
             })).chain((c.glass().liquid || crate::widgets::on_desktop(c, crate::cards::tile::Kind::Clock)).then(|| self.clock_card())).collect(),
             // (Liquid glass draws them its own way.)
-            sections: c.widget_look().map(|_| Section {
+            sections: (!c.glass().liquid).then(|| Section {
                 header: Some(crate::lang::t("Widget style")),
                 rows: vec![row("widget_style", "\u{E790}", crate::lang::t("Widget style"), crate::lang::t("How the widgets look in the dock, and what opens when you click one"), Choice(crate::config::WidgetStyle::ALL.iter().map(|s| (s.1.to_string(), crate::lang::t(s.2).to_string())).collect()))],
             }).or_else(|| (c.bar() || !c.layout.dock_edge.side()).then(|| Section {

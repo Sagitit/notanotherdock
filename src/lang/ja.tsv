@@ -224,6 +224,7 @@ Click to see why	クリックして理由を表示
 Board	ボード
 Flyouts	フライアウト
 Tiles	タイル
+Soft	ソフト
 Settings changed elsewhere. Reloaded the file. Please repeat your change.	別の場所で設定が変更されたため再読み込みしました。もう一度変更してください。
 Not Another Dock couldn't save the settings.\n\n{}\n{error}	Not Another Dock は設定を保存できませんでした。\n\n{}\n{error}
 Auto-hide dock	ドックを自動的に隠す
@@ -332,6 +333,14 @@ the download is too big	ダウンロードが大きすぎます
 {minutes}m ago	{minutes}分前
 {}h ago	{}時間前
 {}d ago	{}日前
+Now	現在
+{} now	{} 使用中
+{} recently	{} 最近使用
+Reading saved {} ago	{}前に保存した読み取り
+{}m	{}分
+{}h {}m	{}時間{}分
+{}d {}h	{}日{}時間
+config.json has a mistake in it, so the change wasn't saved over it. Fix the mistake (or undo your edit) and try again.	config.json に誤りがあるため、変更は保存されませんでした。誤りを直すか、編集を元に戻してから、もう一度お試しください。
 Best power efficiency	トップ クラスの電力効率
 Balanced	バランス
 Best performance	最適なパフォーマンス
@@ -353,10 +362,7 @@ Ethernet	イーサネット
 Wi-Fi	Wi-Fi
 Muted	ミュート中
 Mute	ミュート
-Power mode · {}	電源モード · {}
-Power Mode	電源モード
 Sound output	サウンド出力
-No microphone found	マイクが見つかりません
 No speakers found	スピーカーが見つかりません
 On	オン
 Off	オフ
@@ -615,6 +621,8 @@ Windows	Windows
 Your own	自分の画像
 Your own icon	独自のアイコン
 Choose	選択
+Match the maximized window	最大化したウィンドウに合わせる
+The bar takes on its colour or blur, so the two look like one	バーがその色やぼかしを取り入れ、ひと続きに見えます
 Window menu	ウィンドウ メニュー
 Your open windows, beside the app's name	アプリ名の横に開いているウィンドウを表示
 Search button	検索ボタン
@@ -1104,9 +1112,6 @@ Your picture	自分の画像
 Dongles need BatteryHub	ドングル機器には BatteryHub が必要
 No level	残量不明
 No devices	機器がありません
-Low	残量少
-In use	使用中
-Device	機器
 Open BatteryHub	BatteryHub を開く
 No devices. {HUB_NOTE}	機器がありません。{HUB_NOTE}
  (charging)	（充電中）
@@ -1120,9 +1125,6 @@ Paused	一時停止
 Memory {}% ({} of {} GB)	メモリ {}%（{}/{} GB）
 GPU {g}%	GPU {g}%
 CPU {}%	CPU {}%
-Up	上り
-Free	空き
-System	システム
 {} of {} GB	{}/{} GB
 999 KB/s	999 KB/s
 Preparing…	準備中…
@@ -1136,10 +1138,6 @@ Add symbols	銘柄を追加
 Can't update	更新できません
 Set up	設定する
 Offline	オフライン
-Stale	古いデータ
-Closed	終了
-Company	企業
-Market	市場
 Stocks: add symbols in Settings	株価: 設定で銘柄を追加してください
 {} · {} · {} · as of {}	{} · {} · {} · {} 時点
 Weekly	週間
@@ -1150,9 +1148,6 @@ Check Codex CLI sign-in or connection	Codex CLI のサインインか接続を�
 No Claude usage available	Claude の使用量がありません
 Waiting for the next usage reading	次の読み取りを待っています
 Usage	使用量
-Provider	提供元
-Status	状態
-No data	データなし
 Week	週
 Usage window {}	使用期間 {}
 used so far	これまでの使用分
@@ -1175,7 +1170,6 @@ Thunderstorm	雷雨
 Set city	都市を設定
 City not found	都市が見つかりません
 No city	都市未設定
-High / low	最高 / 最低
 High {}, low {}	最高 {}、最低 {}
 Waiting for the weather…	天気を待っています…
 Open the forecast	予報を開く
@@ -1229,3 +1223,46 @@ Menus	メニュー
 Match the dock	ドックに合わせる
 This one looks like the dock's glass again	ドックのガラスと同じ見た目に戻します
 Match	合わせる
+Now	現在
+Feels like	体感温度
+Chance of rain	降水確率
+Wind	風
+Humidity	湿度
+High	最高
+Low	最低
+Sunrise	日の出
+Sunset	日の入り
+Second screen	2 台目の画面
+{} of 4 bars	4 本中 {} 本
+Wi-Fi is off.	Wi-Fi はオフです。
+No Wi-Fi on this PC.	この PC には Wi-Fi がありません。
+Windows needs location on to list networks.	ネットワークの一覧には位置情報をオンにする必要があります。
+Allow location	位置情報を許可
+Known networks	登録済みのネットワーク
+Other networks	その他のネットワーク
+Connecting…	接続しています…
+Didn't connect. Click to try again.	接続できませんでした。クリックで再試行。
+Password needed	パスワードが必要
+Open, no password	オープン（パスワードなし）
+No networks found.	ネットワークが見つかりません。
+Bluetooth is off.	Bluetooth はオフです。
+No Bluetooth on this PC.	この PC には Bluetooth がありません。
+Working…	処理中…
+Click to connect	クリックして接続
+Connects when you turn it on	電源を入れると接続します
+No paired devices.	ペアリングした機器はありません。
+Add a device	機器を追加
+Windows offers no power modes here.	この PC では電源モードを選べません。
+Energy saver	省エネ機能
+PC screen only	PC 画面のみ
+Duplicate	複製
+Extend	拡張
+Second screen only	セカンド スクリーンのみ
+Cast to a TV	テレビにキャスト
+Another player	別のプレーヤー
+Previous track	前の曲
+Next track	次の曲
+Place in the song	曲の再生位置
+Password	パスワード
+Press Enter to join	Enter キーで接続
+The menu key shows more	メニュー キーで詳細を表示

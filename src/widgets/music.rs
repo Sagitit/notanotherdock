@@ -3,7 +3,8 @@
 //! (dragged to jump, in apps that allow it). Shows while something plays.
 
 use super::{Ctx, Drawn, Widget, WidgetId};
-use crate::config::WidgetsConfig;
+use crate::cards::win::rail;
+use crate::config::{Edge, WidgetsConfig};
 #[cfg(test)]
 use crate::config::Config;
 use crate::gfx::{color, v2, v3};
@@ -33,8 +34,12 @@ pub struct MusicWidget {
     jump: bool,
     /// Where the bar is within the widget: [left, top, right, bottom].
     bar: Option<[f32; 4]>,
-    /// The fill's colour (white, or black on light glass).
-    fill_ink: bool,
+    /// The fill's colour (mostly white, or black on light glass).
+    fill_is: (u8, u8, u8),
+    /// The screen's edge the dock is at. At the side the bars run across the dock, not along it.
+    edge: Edge,
+    /// There: the middle of previous, play and next, and how far round each reaches.
+    buttons: Vec<[f32; 3]>,
     /// How wide it was drawn.
     across: f32,
     last_progress: Option<(Option<std::time::Instant>,bool,f64,f64)>,
@@ -86,11 +91,16 @@ impl MusicWidget {
             return Ok(());
         };
         let s = ctx.s;
-        let bounds = if i == 0 {
+        let bounds = if i == 0 && self.edge.side() && ctx.cfg.dock_look().is_some_and(|l| crate::cards::win::chips::backdrop(l, WidgetId::Music, None).is_some()) {
+            // (Its colours fill the glass.)
+            [0., 0., self.across, ctx.h, ctx.radius]
+        } else if i == 0 {
             // (On a block of its own colour, all of the block.)
             let end = if ctx.cfg.dock_look().is_some() && self.across > 0.0 { self.across } else if self.zones.len() == 1 { z[1] + 8. * s } else { z[1] + 4. * s };
             let (gap, radius) = super::paint::hover_shape(ctx.radius, s, ctx.h, end);
             [gap, gap, (end - gap * 2.).max(1.), ctx.h - gap * 2., radius]
+        } else if let Some([x, y, r]) = self.buttons.get(i - 1) {
+            [x - r, y - r, r * 2., r * 2., *r]
         } else {
             let radius = 14. * s;
             [(z[0] + z[1]) * 0.5 - radius, button_mid(ctx.h, s, self.volume_bar.is_some()) - radius,
@@ -149,10 +159,10 @@ impl MusicWidget {
         self.volume_tween = None;
         target
     }
-    fn set_volume(&mut self, u: f32) {
+    fn set_volume(&mut self, u: f32, v: f32) {
         self.volume_tween = None;
         if let Some(track) = self.volume_bar {
-            let level = volume_at(track, u);
+            let level = if self.edge.side() { rail::across(self.edge, track, v) } else { volume_at(track, u) };
             if self.adjusting != Some(level) {
                 self.adjusting = Some(level);
                 self.output = Some(level);
@@ -167,17 +177,29 @@ impl MusicWidget {
             }
         }
     }
-    /// How far along the bar `u` is (0 to 1).
-    fn fraction(&self, u: f32) -> Option<f32> {
+    /// How far along the bar (u, v) is (0 to 1).
+    fn fraction(&self, u: f32, v: f32) -> Option<f32> {
         let b = self.bar?;
+        if self.edge.side() {
+            return Some(rail::across(self.edge, b, v));
+        }
         Some(((u - b[0]) / (b[2] - b[0]).max(1.0)).clamp(0.0, 1.0))
     }
 
     /// Holds the bar's fill at `at` (0 to 1).
     fn show_at(&self, at: f32) {
         let Some(fill) = &self.fill else { return };
-        let _ = fill.StopAnimation(&HSTRING::from("Scale.X"));
-        let _ = fill.SetScale(v3(at, 1.0, 1.0));
+        let _ = fill.StopAnimation(&HSTRING::from(self.way()));
+        let _ = fill.SetScale(self.filled(at));
+    }
+
+    /// The way the bar fills, before the dock is turned to its edge.
+    fn way(&self) -> &'static str {
+        if self.edge.side() { "Scale.Y" } else { "Scale.X" }
+    }
+
+    fn filled(&self, at: f32) -> windows::Foundation::Numerics::Vector3 {
+        if self.edge.side() { v3(1.0, at, 1.0) } else { v3(at, 1.0, 1.0) }
     }
 
     /// Puts the bar's fill where the song is and, while it plays, lets the compositor move it
@@ -213,7 +235,7 @@ impl MusicWidget {
             a.SetDuration(windows::Foundation::TimeSpan {
                 Duration: (duration as f64 * 10_000_000.) as i64,
             })?;
-            fill.StartAnimation(&HSTRING::from("Scale.X"), &a)
+            fill.StartAnimation(&HSTRING::from(self.way()), &a)
         })();
         if result.is_err() {
             self.show_at(at)
@@ -221,31 +243,33 @@ impl MusicWidget {
     }
 
     /// Puts the bar's box where the picture has its track.
-    fn place_bar(&mut self, c: &Compositor, bar: Option<[f32; 4]>, ink: bool) -> Result<()> {
-        if self.bar == bar && self.fill_ink == ink {
+    fn place_bar(&mut self, c: &Compositor, bar: Option<[f32; 4]>, fill_is: (u8, u8, u8)) -> Result<()> {
+        if self.bar == bar && self.fill_is == fill_is {
             return Ok(());
         }
         self.last_progress=None;
         self.bar = bar;
-        self.fill_ink = ink;
+        self.fill_is = fill_is;
         let (Some(bar_box), Some(fill)) = (&self.bar_box, &self.fill) else {
             return Ok(());
         };
-        Self::lay_bar(c, bar_box, fill, bar, ink)
+        Self::lay_bar(c, bar_box, fill, bar, fill_is, self.edge)
     }
 
-    fn lay_bar(c: &Compositor, bar_box: &ContainerVisual, fill: &SpriteVisual, bar: Option<[f32; 4]>, ink: bool) -> Result<()> {
+    fn lay_bar(c: &Compositor, bar_box: &ContainerVisual, fill: &SpriteVisual, bar: Option<[f32; 4]>, (red, green, blue): (u8, u8, u8), edge: Edge) -> Result<()> {
         let Some(b) = bar else { return bar_box.SetIsVisible(false) };
         let size = v2(b[2] - b[0], b[3] - b[1]);
         bar_box.SetOffset(v3(b[0], b[1], 0.0))?;
         bar_box.SetSize(size)?;
         let round = c.CreateRoundedRectangleGeometry()?;
         round.SetSize(size)?;
-        round.SetCornerRadius(v2(size.Y / 2.0, size.Y / 2.0))?;
+        let corner = size.X.min(size.Y) / 2.0;
+        round.SetCornerRadius(v2(corner, corner))?;
         bar_box.SetClip(&c.CreateGeometricClipWithGeometry(&round)?)?;
         fill.SetSize(size)?;
-        let v = if ink { 0 } else { 255 };
-        fill.SetBrush(&c.CreateColorBrushWithColor(color((v, v, v, 235)))?)?;
+        // (It fills from the left of the screen: at the left edge that's the far end here.)
+        fill.SetCenterPoint(v3(0.0, if edge == Edge::Left { size.Y } else { 0.0 }, 0.0))?;
+        fill.SetBrush(&c.CreateColorBrushWithColor(color((red, green, blue, 235)))?)?;
         bar_box.SetIsVisible(true)
     }
 
@@ -271,6 +295,77 @@ impl MusicWidget {
 
     fn shows_bar(&self, cfg: &WidgetsConfig) -> bool {
         cfg.now_playing_bar && self.now.length >= 1.0
+    }
+
+    /// The button in `zone` does something now.
+    fn works(&self, zone: usize) -> bool {
+        let enabled = [self.now.can_prev, self.now.can_toggle, self.now.can_next];
+        zone.checked_sub(1).and_then(|i| enabled.get(i)) == Some(&true)
+    }
+
+    /// On a dock at the side: one under another (see `rail::song`).
+    fn draw_beside(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface, volume: Option<f32>) -> Result<Drawn> {
+        use crate::cards::win::{chips, tint};
+        let cfg = &ctx.cfg.widgets;
+        let n = &self.now;
+        // Made taller, it also says how long the song is, and which player has it.
+        let form = ctx.preferred_form.unwrap_or(1).clamp(1, 3);
+        let mut lines = Vec::new();
+        if form >= 2 {
+            let secs = n.length as u64;
+            lines.push(if secs > 0 { format!("{}:{:02}", secs / 60, secs % 60) }
+                else if n.playing { crate::lang::t("Playing").into() } else { crate::lang::t("Paused").into() });
+        }
+        if form >= 3 {
+            let app = n.app.split('!').next().unwrap_or("").split('_').next().unwrap_or("");
+            let name = app.trim_end_matches(".exe").rsplit('.').next().unwrap_or("");
+            lines.push(if n.sources > 1 { crate::lang::tf("{} of {}", &[&(n.source + 1), &(n.sources)]) }
+                else if name.is_empty() { crate::lang::t("1 player").into() } else { name.into() });
+        }
+        let look = ctx.cfg.dock_look().unwrap_or_default();
+        let ground = chips::backdrop(look, WidgetId::Music, n.art.as_deref().map(tint));
+        let title = super::names::tidy(&n.title);
+        let place = rail::song(ctx, surface, look, &rail::Song {
+            title: &title,
+            artist: &n.artist,
+            lines: &lines,
+            playing: n.playing,
+            art: n.art.as_ref(),
+            show_art: cfg.now_playing_art,
+            badge: if cfg.now_playing_app_icon { n.app_icon.as_ref() } else { None },
+            controls: cfg.now_playing_controls,
+            has_volume: cfg.now_playing_volume,
+            volume,
+            enabled: [n.can_prev, n.can_toggle, n.can_next],
+            bar: self.shows_bar(cfg),
+            ground,
+        })?;
+        let (edge, w) = (self.edge, place.tall);
+        let laid = |r: [f32; 4]| rail::laid(edge, ctx.h, r);
+        let buttons = place.buttons.map_or(vec![], |b| b.map(|[x, y, r]| {
+            let [l, t, ..] = laid([x, y, x, y]);
+            [l, t, r]
+        }).to_vec());
+        let zones: Vec<[f32; 2]> = std::iter::once([0., w]).chain(buttons.iter().map(|b| [b[0] - b[2], b[0] + b[2]])).collect();
+        let bar = self.shows_bar(cfg).then(|| laid(place.bar));
+        let fill = if look == crate::config::WidgetStyle::Flyouts {
+            let c = crate::settings::accent_on(!ctx.light);
+            let v = |v: f32| (v * 255.).round() as u8;
+            (v(c.r), v(c.g), v(c.b))
+        } else if ctx.light { (0, 0, 0) } else { (255, 255, 255) };
+        self.volume_bar = place.volume.filter(|_| volume.is_some()).map(laid);
+        self.buttons = buttons;
+        self.zones.clone_from(&zones);
+        self.across = w;
+        let _ = self.place_bar(ctx.c, bar, fill);
+        if let Some(bar) = &self.bar_box {
+            let _ = bar.SetOpacity(1.);
+        }
+        self.jump |= self.drawn.session != self.now.session;
+        self.drawn = self.now.clone();
+        let line = rail::LINE * ctx.h / rail::ACROSS;
+        let min = (w - lines.len() as f32 * line).round();
+        Ok(Drawn { w, zones, min, max: (min + 2. * line).round(), form, page: self.now.source as u32, ground, ..Default::default() })
     }
 }
 
@@ -325,29 +420,17 @@ impl Widget for MusicWidget {
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
         let volume = self.display_volume(&ctx.cfg.widgets);
+        self.edge = ctx.cfg.layout.dock_edge;
+        if self.edge.side() {
+            return self.draw_beside(ctx, surface, volume);
+        }
+        self.buttons.clear();
         let n = &self.now;
         // Without the extras ("- Remastered 2009", "(feat. …)"); the tip has it in full.
         let title = super::names::tidy(&n.title);
-        let mut lines = Vec::new();
-        if ctx.cfg.layout.dock_edge.side() {
-            let form = ctx.preferred_form.unwrap_or(1);
-            if form >= 2 {
-                let secs = n.length as u64;
-                lines.push(if secs > 0 { format!("{}:{:02}", secs / 60, secs % 60) }
-                    else if n.playing { crate::lang::t("Playing").into() } else { crate::lang::t("Paused").into() });
-            }
-            if form >= 3 {
-                let app = n.app.split('!').next().unwrap_or("").split('_').next().unwrap_or("");
-                let name = app.trim_end_matches(".exe").rsplit('.').next().unwrap_or("");
-                lines.push(if n.sources > 1 { crate::lang::tf("{} of {}", &[&(n.source + 1), &(n.sources)]) }
-                    else if name.is_empty() { crate::lang::t("1 player").into() } else { name.into() });
-            }
-        }
         let behind = ctx.cfg.dock_look().and_then(|l| crate::cards::win::chips::backdrop(l, WidgetId::Music, n.art.as_deref().map(crate::cards::win::tint)));
         let soft = ctx.cfg.dock_look().filter(|l| crate::cards::win::chips::soft(*l)).map(|_| ctx.radius);
         let mut look = crate::gfx::MusicLook {
-            rail_lines: &lines,
-            edge: ctx.cfg.layout.dock_edge,
             title: &title,
             artist: &n.artist,
             playing: n.playing,
@@ -366,22 +449,20 @@ impl Widget for MusicWidget {
             soft,
             others: [1.0; 2],
         };
-        if !look.edge.side() {
-            let place = ctx.gfx.music_layout(&look, ctx.h, ctx.s);
-            let now = std::time::Instant::now();
-            // (Liquid glass: the cover alone, then the song beside it, then one more button at a time.)
-            if look.soft.is_some() {
-                look.named = self.flow.ease(0, place.fits[0], now, ctx.animate());
-                look.others = [1, 2].map(|k| self.flow.ease(k as u32, place.fits[k], now, ctx.animate()));
-            } else {
-                look.named = self.flow.ease(0, place.roomy, now, ctx.animate());
-            }
+        let place = ctx.gfx.music_layout(&look, ctx.h, ctx.s);
+        let now = std::time::Instant::now();
+        // (Liquid glass: the cover alone, then the song beside it, then one more button at a time.)
+        if look.soft.is_some() {
+            look.named = self.flow.ease(0, place.fits[0], now, ctx.animate());
+            look.others = [1, 2].map(|k| self.flow.ease(k as u32, place.fits[k], now, ctx.animate()));
+        } else {
+            look.named = self.flow.ease(0, place.roomy, now, ctx.animate());
         }
         let place = ctx.gfx.draw_music(surface, &look, ctx.h, ctx.s)?;
         self.volume_bar = place.volume_bar;
         self.zones.clone_from(&place.zones);
         self.across = place.w;
-        let _ = self.place_bar(ctx.c, place.bar, ctx.light);
+        let _ = self.place_bar(ctx.c, place.bar, if ctx.light { (0, 0, 0) } else { (255, 255, 255) });
         if let Some(bar) = &self.bar_box {
             let _ = bar.SetOpacity(place.bar_a);
         }
@@ -392,7 +473,7 @@ impl Widget for MusicWidget {
             zones: place.zones,
             min: place.min,
             max: place.max,
-            form: if ctx.cfg.layout.dock_edge.side() { 1 + lines.len() as u8 } else { 0 },
+            form: 0,
             page: self.now.source as u32,
             eases: true,
             // (The dock lays it, so it stands still as one player's song scrolls to another's.)
@@ -428,18 +509,25 @@ impl Widget for MusicWidget {
     fn leaving(&mut self) {
         let (Some(c), Some(old_box), Some(old_fill)) = (&self.c, &self.old_box, &self.old_fill) else { return };
         let at = self.seeking.or(self.drawn.progress().map(|(at, _)| at)).unwrap_or(0.);
-        let _ = Self::lay_bar(c, old_box, old_fill, self.bar, self.fill_ink);
-        let _ = old_fill.SetScale(v3(at, 1., 1.));
+        let _ = Self::lay_bar(c, old_box, old_fill, self.bar, self.fill_is, self.edge);
+        let _ = old_fill.SetScale(self.filled(at));
     }
 
     fn moving(&self) -> bool {
         self.volume_tween.is_some() || self.flow.moving(std::time::Instant::now())
     }
 
+    fn part_at(&self, u: f32, v: f32) -> Option<Option<usize>> {
+        if !self.edge.side() {
+            return None;
+        }
+        let on = self.buttons.iter().position(|[x, y, r]| (u - x).hypot(v - y) <= *r);
+        Some(on.map_or(Some(0), |i| Some(i + 1).filter(|&zone| self.works(zone))))
+    }
+
     fn accepts_point(&self, zone: usize, v: f32, h: f32, s: f32) -> bool {
         if zone == 0 { return true; }
-        let enabled = [self.now.can_prev, self.now.can_toggle, self.now.can_next];
-        enabled.get(zone - 1) == Some(&true) && button_hit(v, h, s, self.volume_bar.is_some())
+        self.works(zone) && (self.edge.side() || button_hit(v, h, s, self.volume_bar.is_some()))
     }
 
     fn sync(&mut self, ctx: &Ctx) {
@@ -505,7 +593,7 @@ impl Widget for MusicWidget {
     fn on_press(&mut self, u: f32, v: f32, s: f32) -> bool {
         if let Some(b) = self.volume_bar {
             if u >= b[0] - 5.0 * s && u <= b[2] + 5.0 * s && v >= b[1] - 5.0 * s && v <= b[3] + 5.0 * s {
-                self.set_volume(u);
+                self.set_volume(u, v);
                 return true;
             }
         }
@@ -517,33 +605,33 @@ impl Widget for MusicWidget {
         if u < b[0] - room || u > b[2] + room || v < b[1] - room || v > b[3] + room {
             return false;
         }
-        let Some(at) = self.fraction(u) else { return false };
+        let Some(at) = self.fraction(u, v) else { return false };
         self.seeking = Some(at);
         self.show_at(at);
         true
     }
 
-    fn on_drag(&mut self, u: f32) {
+    fn on_drag(&mut self, u: f32, v: f32) {
         if self.adjusting.is_some() {
-            self.set_volume(u);
+            self.set_volume(u, v);
             return;
         }
         if self.seeking.is_some() {
-            if let Some(at) = self.fraction(u) {
+            if let Some(at) = self.fraction(u, v) {
                 self.seeking = Some(at);
                 self.show_at(at);
             }
         }
     }
 
-    fn on_release(&mut self, u: f32) {
+    fn on_release(&mut self, u: f32, v: f32) {
         if self.adjusting.is_some() {
-            self.set_volume(u);
+            self.set_volume(u, v);
             self.adjusting = None;
             return;
         }
         let Some(at) = self.seeking.take() else { return };
-        let at = self.fraction(u).unwrap_or(at);
+        let at = self.fraction(u, v).unwrap_or(at);
         // Jump there now; the app confirms (or corrects) it a moment later.
         self.now.position = at as f64 * self.now.length;
         self.now.at = Some(std::time::Instant::now());
@@ -612,28 +700,26 @@ fn hidden_music_hover() {
                     light: false, hover: Some(2), pressed: None, width: None, preferred_form: None };
                 let drawn = music.draw(&ctx, &surface).unwrap();
                 assert_eq!(drawn.zones.len(), 4);
+                assert_eq!(music.part_at(1., 1.), Some(Some(0)));
+                for (i, [x, y, r]) in music.buttons.clone().into_iter().enumerate() {
+                    assert!(y - r >= 0. && y + r <= ctx.h && x + r <= drawn.w);
+                    // (Only play and next work here.)
+                    assert_eq!(music.part_at(x, y), Some(Some(i + 1).filter(|&z| z > 1)));
+                }
                 for level in [2, 3, 1] {
                     ctx.preferred_form = Some(level);
                     let resized = music.draw(&ctx, &surface).unwrap();
                     assert_eq!(resized.form, level);
                     assert_eq!(resized.zones.len(), 4);
-                    assert_eq!(resized.w, drawn.w + (level - 1) as f32 * 22. * s);
-                    assert_eq!(resized.zones[0][1], resized.zones[1][0]);
+                    let line = crate::cards::win::rail::LINE * ctx.h / crate::cards::win::rail::ACROSS;
+                    assert!((resized.w - drawn.w - (level - 1) as f32 * line).abs() <= 1.);
+                    assert!((resized.min - drawn.w).abs() <= 1. && resized.w <= resized.max + 1.);
+                    // The song's bar is where its picture has it: across the dock, thin along it.
+                    let bar = music.bar.unwrap();
+                    assert!(bar[3] - bar[1] > 40. * s && bar[2] - bar[0] < 5. * s);
                 }
                 music.sync_hover(&ctx).unwrap();
                 assert_eq!(music.lit.unwrap().0, 2);
-                use super::paint::{rail_card, Face, Detail};
-                let logo = (vec![255u8; 64], 4, 4);
-                for (label, value, detail) in [
-                    ("5h", "92%", Detail::Quota(Some(&logo), Some(0.92), (0.4, 0.7, 1.))),
-                    ("AAPL", "332.67", Detail::Change("−1.77%", (1., 0.5, 0.5))),
-                    ("CPU", "100%", Detail::Meter(1., (1., 1., 1.))),
-                    ("Claude 7d", "N/A", Detail::Plain),
-                ] {
-                    let cell = rail_card(&ctx, &surface, label, Face::Bold, value, 0, detail).unwrap();
-                    assert_eq!(cell.w, ctx.h);
-                    assert_eq!(cell.zones, [[0., ctx.h]]);
-                }
             }
         }
         assert!(!IsWindowVisible(hwnd).as_bool());

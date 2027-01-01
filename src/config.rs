@@ -13,7 +13,7 @@ pub enum Edge { #[default] Bottom, Left, Right }
 pub enum WidgetStyle { #[default] Board, Flyouts, Tiles, Soft, SoftGlass }
 
 impl WidgetStyle {
-    pub const ALL: [(Self, &'static str, &'static str); 3] = [(Self::Board, "board", crate::lang::nt!("Board")), (Self::Flyouts, "flyouts", crate::lang::nt!("Flyouts")), (Self::Tiles, "tiles", crate::lang::nt!("Tiles"))];
+    pub const ALL: [(Self, &'static str, &'static str); 4] = [(Self::Board, "board", crate::lang::nt!("Board")), (Self::Flyouts, "flyouts", crate::lang::nt!("Flyouts")), (Self::Tiles, "tiles", crate::lang::nt!("Tiles")), (Self::Soft, "soft", crate::lang::nt!("Soft"))];
     pub fn key(self) -> &'static str {
         Self::ALL.iter().find(|s| s.0 == self).map_or("board", |s| s.1)
     }
@@ -216,6 +216,11 @@ mod tests {
         assert_eq!(may_save(Some(&good), "older text"), SaveCheck::ChangedElsewhere);
         // Hand-edited with a mistake: the dock keeps its hands off it.
         assert_eq!(may_save(Some("{ \"icon_size\": 48,, }"), "{ \"icon_size\": 48,, }"), SaveCheck::Broken);
+        // Emptied by a power cut before the dock started: there's nothing in it to keep.
+        assert_eq!(may_save(Some(""), ""), SaveCheck::Ok);
+        assert_eq!(may_save(Some("\0\0\0\0"), "\0\0\0\0"), SaveCheck::Ok);
+        // Emptied while the dock runs: someone may be in the middle of saving it.
+        assert_eq!(may_save(Some(""), "{}"), SaveCheck::Broken);
     }
 
     #[test]
@@ -377,7 +382,7 @@ impl Config {
                 crate::diagnostics::fault(crate::diagnostics::Fault::SettingsConflict);
                 Err(io::Error::other(crate::lang::t("Settings changed elsewhere. Reloaded the file. Please repeat your change.")))
             }
-            SaveCheck::Broken => Err(io::Error::other("Fix config.json before saving. The file has been preserved.")),
+            SaveCheck::Broken => Err(io::Error::other(crate::lang::t("config.json has a mistake in it, so the change wasn't saved over it. Fix the mistake (or undo your edit) and try again."))),
             SaveCheck::Ok => self.save_with(path, durable, committed),
         }
     }
@@ -507,6 +512,9 @@ pub enum SaveCheck {
 pub fn may_save(on_disk: Option<&str>, loaded: &str) -> SaveCheck {
     match on_disk {
         None => SaveCheck::Ok,
+        // Nothing in it, the way a power cut can leave a file, and the dock started from the backup:
+        // there's nobody's edit to lose, and refusing would mean no setting could be changed again.
+        Some(text) if text == loaded && text.chars().all(|c| c == '\0' || c.is_whitespace()) => SaveCheck::Ok,
         Some(text) if serde_json::from_str::<Config>(text.trim_start_matches('\u{feff}')).is_err() => SaveCheck::Broken,
         Some(text) if text != loaded => SaveCheck::ChangedElsewhere,
         Some(_) => SaveCheck::Ok,
@@ -713,22 +721,21 @@ impl Config {
         self.status.status_area || self.bar()
     }
 
-    /// The style of the dock's widgets. None: liquid glass, which keeps its own.
+    /// The style of the dock's widgets. None: liquid glass's own, which liquid glass always has and
+    /// the other backgrounds can choose (`soft`).
     pub fn widget_look(&self) -> Option<WidgetStyle> {
-        (!self.glass().liquid).then(|| WidgetStyle::from_key(&self.widgets.widget_style))
+        (!self.glass().liquid).then(|| WidgetStyle::from_key(&self.widgets.widget_style)).filter(|s| *s != WidgetStyle::Soft)
     }
 
-    /// The same for the widgets themselves, which with liquid glass have looks of their own in a dock
-    /// at the bottom.
+    /// The same for the widgets themselves, which with liquid glass have looks of their own in the dock.
     pub fn dock_look(&self) -> Option<WidgetStyle> {
-        self.widget_look().or_else(|| {
-            (!self.layout.dock_edge.side()).then_some(if self.liquid_colour() { WidgetStyle::Soft } else { WidgetStyle::SoftGlass })
-        })
+        self.widget_look().or(Some(if self.liquid_colour() { WidgetStyle::Soft } else { WidgetStyle::SoftGlass }))
     }
 
     /// Liquid glass's widgets have a colour of their own, instead of standing on the glass.
     pub fn liquid_colour(&self) -> bool {
-        !self.widgets.liquid_widgets.trim().eq_ignore_ascii_case("glass")
+        // (Chosen on another background, they're always in colour: there's no glass to stand on.)
+        !self.widgets.liquid_widgets.trim().eq_ignore_ascii_case("glass") || (!self.glass().liquid && WidgetStyle::from_key(&self.widgets.widget_style) == WidgetStyle::Soft)
     }
 
     /// Which background it has, whatever its colour's opacity: going to another one is a big

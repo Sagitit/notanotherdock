@@ -164,41 +164,22 @@ impl Widget for UsageWidget {
         let windows = quota_windows(&self.reading, unix_now());
         let labels: [_; PERIODS.len()] = std::array::from_fn(|i| quota_label(i, windows[i]));
         let selected = compact_page(self.page, &windows);
-        if ctx.cfg.layout.dock_edge.side() {
-            let value = windows[selected].map_or_else(|| "N/A".into(), |w| percentage(w.used));
-            let period = match labels[selected].as_ref() {
-                "5-hour" => "5h",
-                "Weekly" => "7d",
-                other => other,
-            };
-            let label = format!("{} {}", self.name(), period);
-            let heading = if self.logo.is_some() { period } else { &label };
-            let used = windows[selected].map(|w| w.used as f32 / 100.);
-            let other = 1 - selected;
-            // (Both on show from the second row, or there's no other to show.)
-            self.wide = windows[other].is_none() || super::paint::rail_extra(ctx) >= 2;
-            let pct = windows[other].map(|w| percentage(w.used)).unwrap_or_else(|| "N/A".into());
-            let first = (crate::lang::t("Provider"), self.name());
-            let second = if windows[other].is_some() { (labels[other].as_ref(), pct.as_str()) }
-                else { (crate::lang::t("Status"), if used.is_some() { crate::lang::t("In use") } else { crate::lang::t("No data") }) };
-            return super::paint::rail_details(ctx, surface, heading, Face::Bold, &value, selected,
-                super::paint::Detail::Quota(self.logo.as_deref(), used, usage_accent(ctx.light)), &[first, second]);
-        }
         if let Some(look) = ctx.cfg.dock_look() {
             use crate::cards::win::chips;
             let now = unix_now();
             let clay = matches!(self.provider, Provider::Claude);
-            let chips: Vec<_> = windows.iter().zip(&labels).map(|(w, label)| chips::Chip::Limit {
+            let side = ctx.cfg.layout.dock_edge.side();
+            let chips: Vec<_> = windows.iter().zip(&labels).enumerate().filter(|(i, (w, _))| !side || *i == selected || w.is_some()).map(|(_, (w, label))| chips::Chip::Limit {
                 logo: self.logo.clone(),
                 name: if clay { crate::lang::t("Claude") } else { crate::lang::t("Codex") },
-                label: match label.as_ref() { "5-hour" => "5h", "Weekly" => crate::lang::t("Week"), other => other }.into(),
+                label: match label.as_ref() { "5-hour" => "5h", "Weekly" if side => "7d", "Weekly" => crate::lang::t("Week"), other => other }.into(),
                 value: w.map_or_else(|| "N/A".into(), |w| percentage(w.used)),
                 full: w.map(|w| w.used as f32 / 100.0),
                 gone: w.and_then(|w| time_gone(w, now)),
                 clay,
             }).collect();
-            // Liquid glass shows both periods at once.
-            let chips = if chips::soft(look) {
+            // Liquid glass shows both periods at once. (At the side all looks do, made tall enough.)
+            let chips = if chips::soft(look) && !side {
                 let mut parts: Vec<_> = windows.iter().zip(&labels).filter_map(|(w, label)| w.map(|w| chips::Share {
                     label: match label.as_ref() { "5-hour" => crate::lang::t("5 hours"), "Weekly" => crate::lang::t("This week"), other => other }.into(),
                     value: percentage(w.used),
@@ -377,7 +358,7 @@ impl Widget for UsageWidget {
             entries.push(Entry::Label(if elapsed < 60 {
                 crate::lang::t("Reading saved just now").into()
             } else {
-                format!("Reading saved {} ago", duration(elapsed, false))
+                crate::lang::tf("Reading saved {} ago", &[&(duration(elapsed, false))])
             }));
         } else {
             entries.push(Entry::Label(self.message().into()));
@@ -517,9 +498,9 @@ fn window_title(minutes: u64) -> String {
 fn duration(seconds: u64, round_up: bool) -> String {
     let minutes = if round_up { seconds.div_ceil(60) } else { seconds / 60 };
     match minutes {
-        0..=59 => format!("{minutes}m"),
-        60..=1439 => format!("{}h {}m", minutes / 60, minutes % 60),
-        _ => format!("{}d {}h", minutes / 1440, minutes / 60 % 24),
+        0..=59 => crate::lang::tf("{}m", &[&minutes]),
+        60..=1439 => crate::lang::tf("{}h {}m", &[&(minutes / 60), &(minutes % 60)]),
+        _ => crate::lang::tf("{}d {}h", &[&(minutes / 1440), &(minutes / 60 % 24)]),
     }
 }
 

@@ -860,13 +860,15 @@ fn older_pictures_only_give_way_to_another_windows_minimize() {
     assert!(!other_minimize(None, 2));
 }
 
-/// Puts an effect window (always-on-top) just under the docks, so a dock never vanishes under
-/// it: a minimizing window flows into its icon from behind the dock, and the still pictures
-/// before and after the effect (as big as a maximized window) leave the dock showing.
-fn under_docks(hwnd: HWND) {
+/// Puts an effect window (always-on-top) just under the docks and the top bars, so none vanishes
+/// under it: a minimizing window flows into its icon from behind the dock, and the still pictures
+/// before and after the effect (as big as a maximized window, or with room for the shadow of one
+/// that's close to the top bar) leave them showing.
+pub(crate) fn under_docks(hwnd: HWND) {
     unsafe {
         let docks: Vec<HWND> = crate::dock::dock_windows()
             .into_iter()
+            .chain(crate::topbar::windows())
             .filter(|d| IsWindowVisible(*d).as_bool() && (GetWindowLongW(*d, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0)
             .collect();
         // The lowest of them in the stacking order: under that one is under all of them.
@@ -1191,6 +1193,7 @@ fn kept_picture(target: HWND) -> Option<Arc<snapshot::Snap>> {
 /// is waiting over it). The pieces follow once it has gone.
 fn put_up(engine: &Rc<Engine>, target: HWND, place: RECT, icon: RECT, snap: Option<Arc<snapshot::Snap>>) -> Option<(HWND, Arc<snapshot::Snap>)> {
     if snap.is_none() && !waiting_cover_shown(target) { return None; }
+    crate::dock::come_for(target, duration_ms());
     let (earlier, up) = LAMP.with(|l| {
         let Ok(mut l) = l.try_borrow_mut() else { return (None, None) };
         if l.is_none() {
@@ -1449,6 +1452,7 @@ fn restore_as(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND, share: 
     }
     let t0 = Instant::now();
     let Some(win) = restored_rect(target) else { return false };
+    crate::dock::come_for(target, duration_ms());
     let mut snap = restore_picture(target, win);
     // By itself, it sets off at once, as it looked when it went, soft. A new picture of it takes
     // that one's place on the way. (Waiting for the new one took longer than a tenth of a second.)
@@ -1509,6 +1513,11 @@ fn restore_as(engine: &Rc<Engine>, target: HWND, icon: RECT, dock: HWND, share: 
                     // It may look different by now: nothing to compare the new picture with.
                     lamp.maxed_look = None;
                     lamp.soft.set(early);
+                }
+                if crate::apps::is_dock_settings(target) {
+                    // The dock's own: it's drawn as soon as it's back, and gives no new pictures.
+                    lamp.maxed_look = None;
+                    lamp.settled.set(true);
                 }
                 early
             })).unwrap_or(false))
@@ -1826,6 +1835,7 @@ pub fn stand_down_all() {
 }
 
 fn start(engine: &Rc<Engine>, target: HWND, snap: &Arc<snapshot::Snap>, win: RECT, icon: RECT, minimizing: bool) -> bool {
+    if minimizing { crate::dock::come_for(target, duration_ms()); }
     let win = visible_part(snap, win);
     let finish = LAMP.with(|l| {
         let mut l = l.borrow_mut();
@@ -2506,6 +2516,7 @@ impl Lamp {
             let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
         under_docks(self.hwnd);
+        crate::dock::come_for(target, duration_ms());
         self.last = Some((target.0 as isize, true, Instant::now()));
         self.queued = Some((target, s.snap, s.win, s.icon, s.picture));
         unsafe { PostMessageW(self.hwnd, WM_APP_LAMP_BUILD, WPARAM(0), LPARAM(0)).is_ok() }
@@ -2646,6 +2657,8 @@ impl Lamp {
             // live and the window pours out over the cover; over everything else.
             let _ = SetWindowPos(bd, dock, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
         }
+        // (And under the top bar: a picture of the screen doesn't have it.)
+        under_docks(bd);
         self.backdrops_under();
         *self.under_edge.borrow_mut() = self.strip_under(&behind, area);
         true

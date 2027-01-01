@@ -59,8 +59,48 @@ const PICTURE_NAME: f32 = 32.0;
 /// card starts than the one above it.
 const ENTER_MS: f32 = 340.0;
 const ENTER_STAGGER_MS: f32 = 24.0;
+/// The last card that starts later than the one above it: all below it come in together with it.
+const ENTER_LAST: usize = 12;
+/// How long another tab's rows take to fade in, all at once.
+const TAB_FADE_MS: f32 = 150.0;
+
+/// How long a page with this many rows takes to come in: until the last of them is there.
+fn entrance_ms(rows: usize, tab_fade: bool) -> f32 {
+    if tab_fade { TAB_FADE_MS } else { ENTER_MS + rows.min(ENTER_LAST) as f32 * ENTER_STAGGER_MS }
+}
+
+/// How many of a page's title and rows, from the top, are all in after `ms`.
+fn settled_after(ms: f32, tab_fade: bool) -> usize {
+    if tab_fade {
+        return if ms >= TAB_FADE_MS { usize::MAX } else { 0 };
+    }
+    let done = ((ms - ENTER_MS) / ENTER_STAGGER_MS).floor();
+    if done >= ENTER_LAST as f32 { usize::MAX } else { (done + 1.0).max(0.0) as usize }
+}
+
+#[test]
+fn a_page_is_painted_until_its_last_row_is_in_and_no_longer() {
+    assert_eq!(entrance_ms(0, false), 340.0);
+    assert_eq!(entrance_ms(3, false), 412.0);
+    assert_eq!(entrance_ms(12, false), 628.0);
+    assert_eq!(entrance_ms(40, false), 628.0);
+    assert_eq!(entrance_ms(40, true), 150.0);
+    assert_eq!(settled_after(0.0, false), 0);
+    assert_eq!(settled_after(339.9, false), 0);
+    assert_eq!(settled_after(340.0, false), 1);
+    assert_eq!(settled_after(412.0, false), 4);
+    for rows in 0..30 {
+        // At the end everything is in, and just before it the last row isn't.
+        let end = entrance_ms(rows, false);
+        assert!(settled_after(end, false) > rows, "{rows}");
+        assert!(settled_after(end - 0.5, false) <= rows, "{rows}");
+    }
+    assert_eq!((settled_after(149.0, true), settled_after(150.0, true)), (0, usize::MAX));
+}
 /// How long a setting found by search stays lit (it fades over the second half).
 const FLASH_MS: f32 = 1600.0;
+/// Further down than any page goes.
+const PAST_THE_END: f32 = 1.0e6;
 
 const PAGES: [(&str, &str); 10] = [
     ("\u{E771}", crate::lang::nt!("Appearance")),
@@ -680,6 +720,9 @@ struct SettingsMotion {
     /// after another); None once they're all in.
     entered: Option<Instant>,
     tab_fade: bool,
+    /// How many of them, from the title down, were all in when the page was last painted: those
+    /// aren't painted again while the rest come in.
+    settled: usize,
     /// Rows that came or went: since when the others have been gliding to their new places.
     shift: Option<Shift>,
     /// Drives the animations at the display's refresh rate, and when the last frame was.
@@ -857,6 +900,10 @@ struct Settings {
     /// Client dimensions in physical pixels.
     w: f32,
     h: f32,
+    /// How far that lies inside the window's edges (see `borders`).
+    inset: (i32, i32, i32, i32),
+    /// The one colour Windows showed behind it when last looked, if it didn't blur (see `one_colour`).
+    flat: Option<[f32; 3]>,
     s: f32,
     dark: bool,
     backdrop: SettingsBackdrop,
@@ -876,6 +923,13 @@ thread_local! {
 
 pub fn snapshot(hwnd: HWND) -> Option<crate::snapshot::Snap> {
     with(|s| if s.hwnd == hwnd { s.snapshot().ok() } else { None }).flatten()
+}
+
+/// `look` is how the screen shows `hwnd`: what it draws of itself is to look the same.
+pub fn on_screen(hwnd: HWND, look: &crate::snapshot::Snap) {
+    with(|s| if s.hwnd == hwnd {
+        s.flat = one_colour(look, s.s, (sidebar_rgb(s.dark), s.backdrop.sidebar_alpha));
+    });
 }
 
 fn with<R>(f: impl FnOnce(&mut Settings) -> R) -> Option<R> {
@@ -1059,7 +1113,9 @@ fn open_from(engine: &Rc<Engine>, place: Option<RECT>) {
     if let Some(h) = found {
         unsafe {
             if IsIconic(h).as_bool() {
-                let _ = ShowWindow(h, SW_RESTORE);
+                // Out of its icon, like any other window.
+                crate::apps::bring_back(engine, h);
+                return;
             }
             let _ = SetForegroundWindow(h);
         }
@@ -1127,6 +1183,29 @@ fn moves(hwnd: HWND, place: Option<RECT>, opening: bool) -> bool {
     grow::start(&engine, hwnd, &picture, dark, s, place, opening)
 }
 
+/// Maximizes the window or puts it back (`command`) with a picture of it doing the moving. False if
+/// it can't.
+fn zooms(hwnd: HWND, command: usize) -> bool {
+    grow::stop();
+    let dock = crate::dock::restore_spot(hwnd).map_or(HWND::default(), |(_, dock)| dock);
+    // As the screen shows it, glass and all. Something over it: as it draws itself.
+    let seen = crate::snapshot::screen_frame(hwnd, dock);
+    if let Some(look) = &seen { on_screen(hwnd, look); }
+    let Some((engine, picture, at, dark, s)) = with(|s| {
+        let mut client = RECT::default();
+        let mut whole = RECT::default();
+        unsafe {
+            GetClientRect(hwnd, &mut client).ok()?;
+            GetWindowRect(hwnd, &mut whole).ok()?;
+        }
+        let copy = seen.and_then(|f| s.gfx.image_surface(&f.pixels, f.w, f.h).ok().map(|p| (p, f.inset)));
+        let (picture, (l, t, r, b)) = copy.or_else(|| s.picture().ok().map(|p| (p, borders(hwnd, client))))?;
+        let at = RECT { left: whole.left + l, top: whole.top + t, right: whole.right - r, bottom: whole.bottom - b };
+        Some((s.gfx.engine(), picture, at, s.dark, s.s))
+    }).flatten() else { return false };
+    grow::zoom(&engine, hwnd, &picture, at, dark, s, command)
+}
+
 pub fn diagnostics_changed() {
     with(|s| s.draw());
 }
@@ -1138,7 +1217,9 @@ pub fn language_changed() {
 }
 
 pub fn theme_changed() {
+    crate::snapshot::forget_own_look();
     with(|s| {
+        s.flat = None;
         (s.dark, s.accent) = theme();
         let _ = s.prepare_samples();
         apply_window_theme(s.hwnd, s.dark);
@@ -1166,7 +1247,12 @@ pub fn config_changed() {
         if s.input.dragging.is_some() || s.motion.slider.is_some() {
             return;
         }
+        let was = std::mem::take(&mut s.document.cfg.appearance);
         (s.document.cfg, s.document.revision) = Config::load();
+        if s.document.cfg.appearance != was {
+            crate::snapshot::forget_own_look();
+            s.flat = None;
+        }
         s.document.saved_cfg = s.document.cfg.clone();
         (s.dark, s.accent) = theme();
         apply_window_theme(s.hwnd, s.dark);
@@ -1176,6 +1262,20 @@ pub fn config_changed() {
         s.draw();
         s.start_anim();
     });
+}
+
+/// How far `client`, what the window draws on, lies inside the window's edges: left, top, right
+/// and bottom.
+fn borders(hwnd: HWND, client: RECT) -> (i32, i32, i32, i32) {
+    let mut at = [POINT { x: client.left, y: client.top }, POINT { x: client.right, y: client.bottom }];
+    let mut whole = RECT::default();
+    unsafe {
+        windows::Win32::Graphics::Gdi::MapWindowPoints(hwnd, None, &mut at);
+        if GetWindowRect(hwnd, &mut whole).is_err() { return (0, 0, 0, 0); }
+    }
+    // (A mirrored window counts across from the right.)
+    let (left, right) = (at[0].x.min(at[1].x), at[0].x.max(at[1].x));
+    (left - whole.left, at[0].y - whole.top, whole.right - right, whole.bottom - at[1].y)
 }
 
 fn display_names() -> Vec<String> {
@@ -1239,6 +1339,8 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
             displays: display_names(),
             w: 0.0,
             h: 0.0,
+            inset: (0, 0, 0, 0),
+            flat: None,
             s: dpi,
             dark,
             accent,
@@ -1268,6 +1370,7 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
                 tab_speed: 0.0,
                 entered: None,
                 tab_fade: false,
+                settled: 0,
                 shift: None,
                 frames: crate::frames::FrameClock::new(),
                 anim_last: None,
@@ -1293,6 +1396,68 @@ fn create(engine: &Rc<Engine>) -> Option<Settings> {
             },
         })
     }
+}
+
+/// What Windows' dark acrylic makes of what's behind it (blurred, BGRA): the colours stay, and
+/// everything gets the same lightness. Measured off the screen.
+fn dark_acrylic(behind: &[u8]) -> Vec<u8> {
+    const LIGHT: f32 = 65.0;
+    let mut out = behind.to_vec();
+    for p in out.chunks_exact_mut(4) {
+        let [b, g, r] = [p[0], p[1], p[2]].map(f32::from);
+        let light = 0.11 * b + 0.59 * g + 0.30 * r;
+        let tones = [b - light, g - light, r - light];
+        // (A strong colour is toned down rather than cut off.)
+        let least = tones.iter().copied().fold(0.0, f32::min);
+        let keep = if LIGHT + least < 0.0 { LIGHT / -least } else { 1.0 };
+        for (to, tone) in p.iter_mut().zip(tones) {
+            *to = (LIGHT + tone * keep).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
+}
+
+#[test]
+fn dark_acrylic_keeps_the_colour_and_evens_out_the_light() {
+    let light = |p: &[u8]| 0.11 * p[0] as f32 + 0.59 * p[1] as f32 + 0.30 * p[2] as f32;
+    let out = dark_acrylic(&[88, 31, 46, 255, 255, 255, 255, 255, 200, 40, 250, 255, 0, 0, 0, 255]);
+    for p in out.chunks_exact(4) {
+        assert!((light(p) - 65.0).abs() < 2.0 && p[3] == 255, "{p:?}");
+    }
+    assert!(out[0] > out[2] && out[2] > out[1], "purple stays purple");
+    assert_eq!(out[4..7], [65, 65, 65]);
+}
+
+/// The one colour behind the sidebar in `look`, a copy of the window off the screen with `over`
+/// (and how much of it) laid on it: what Windows shows where it can't blur, or has been told not
+/// to. None: there's more than one colour, so it's what's behind the window.
+fn one_colour(look: &crate::snapshot::Snap, s: f32, over: ([u8; 3], f32)) -> Option<[f32; 3]> {
+    let (w, h) = (look.w as usize, look.h as usize);
+    // (Down the sidebar's edge, past its rows, and clear of the window's round corners.)
+    let (x, top, bottom) = ((4.0 * s) as usize, (16.0 * s) as usize, h.saturating_sub((16.0 * s) as usize));
+    if x >= w || top >= bottom || over.1 > 0.95 { return None; }
+    let (mut low, mut high, mut sum) = ([255u8; 3], [0u8; 3], [0f32; 3]);
+    for y in top..bottom {
+        let p = look.pixels.get((y * w + x) * 4..)?.first_chunk::<3>()?;
+        for i in 0..3 {
+            (low[i], high[i]) = (low[i].min(p[i]), high[i].max(p[i]));
+            sum[i] += p[i] as f32;
+        }
+    }
+    let even = (0..3).all(|i| high[i] - low[i] <= 4);
+    let n = (bottom - top) as f32;
+    even.then(|| std::array::from_fn(|i| ((sum[2 - i] / n - over.0[i] as f32 * over.1) / (1.0 - over.1) / 255.0).clamp(0.0, 1.0)))
+}
+
+#[test]
+fn a_window_without_blur_is_told_by_its_one_colour() {
+    let look = |f: fn(usize) -> u8| crate::snapshot::Snap {
+        pixels: (0..100 * 200).flat_map(|i| [f(i / 100), 40, 60, 255]).collect(),
+        w: 100, h: 200, taken: Instant::now(), inset: (0, 0, 0, 0), dark: true, no_border: true, shadow: true,
+    };
+    let [r, g, b] = one_colour(&look(|_| 20), 1.0, ([60, 40, 20], 0.5)).unwrap();
+    assert!((r * 255.0 - 60.0).abs() < 0.6 && (g * 255.0 - 40.0).abs() < 0.6 && (b * 255.0 - 20.0).abs() < 0.6);
+    assert!(one_colour(&look(|y| y as u8), 1.0, ([0; 3], 0.5)).is_none());
 }
 
 struct SettingsBackdrop {
@@ -1393,6 +1558,7 @@ impl View<'_> {
             "clock_seconds" => c.status.clock_seconds,
             "bar_search" => c.top_bar.search,
             "bar_window_menu" => c.top_bar.window_menu,
+            "bar_match" => c.top_bar.match_window,
             "bar_date" => c.top_bar.date,
             "bar_language" => c.top_bar.language,
             "keyboard_language" => c.status.keyboard_language,
@@ -1712,6 +1878,7 @@ impl Settings {
             "clock_seconds" => c.status.clock_seconds = v,
             "bar_search" => c.top_bar.search = v,
             "bar_window_menu" => c.top_bar.window_menu = v,
+            "bar_match" => c.top_bar.match_window = v,
             "bar_date" => c.top_bar.date = v,
             "bar_language" => c.top_bar.language = v,
             "keyboard_language" => c.status.keyboard_language = v,
@@ -2185,6 +2352,7 @@ impl Settings {
             let _ = GetClientRect(self.hwnd, &mut rc);
             self.s = layout_scale(GetDpiForWindow(self.hwnd).max(96) as f32 / 96.0, rc.right, rc.bottom);
         }
+        self.inset = borders(self.hwnd, rc);
         self.w = (rc.right - rc.left).max(1) as f32;
         self.h = (rc.bottom - rc.top).max(1) as f32;
         let _ = self.art.canvas.still.Resize(SizeInt32 { Width: self.w as i32, Height: self.h as i32 });
@@ -2566,7 +2734,11 @@ impl Settings {
         self.rows.crumb = self.find_breadcrumb();
         self.rows.headers = headers;
         self.navigation.content_h = y + 36.0 * s;
-        self.navigation.max_scroll = (self.navigation.content_h - self.h).max(0.0).ceil();
+        let most = (self.navigation.content_h - self.h).max(0.0).ceil();
+        if std::mem::replace(&mut self.navigation.max_scroll, most) != most && self.input.auto.is_some() {
+            // (Waiting at the page's end, which may have moved.)
+            self.start_anim();
+        }
         self.navigation.scroll_to = self.navigation.scroll_to.clamp(0.0, self.navigation.max_scroll);
         // (A shorter collection of wallpapers: the page eases up to its new end, without a jump.)
         let eased = self.navigation.page == WALLPAPERS_PAGE && !self.wall_still();
@@ -2632,7 +2804,7 @@ impl Settings {
     /// row's; with the rect, unscrolled, and how much of it there is.)
     fn moving_groups(&self) -> Vec<(Vec<&'static str>, D2D_RECT_F, f32)> {
         let Some(shift) = &self.motion.shift else { return Vec::new() };
-        let t = (shift.since.elapsed().as_secs_f32() * 1000.0 / SHIFT_MS).min(1.0);
+        let t = (self.passed(shift.since) / SHIFT_MS).min(1.0);
         let e = 1.0 - (1.0 - t).powi(3);
         let placed = &self.rows.placed;
         let new = |key| shift.rows.iter().any(|r| r.0 == key && r.2);
@@ -2934,10 +3106,21 @@ impl Settings {
     fn enter_page(&mut self) {
         self.motion.tab_fade = false;
         self.motion.entered = None;
+        self.motion.settled = 0;
         if self.document.cfg.animation.animation_ms > 0 && !self.document.cfg.animation.reduce_motion {
             self.motion.entered = Some(Instant::now());
             self.start_anim();
         }
+    }
+
+    /// How long it has been since `t`, in milliseconds at normal speed ("Overall speed").
+    fn passed(&self, t: Instant) -> f32 {
+        t.elapsed().as_secs_f32() * 1000.0 / crate::motion::scaled(1.0, self.document.cfg.animation.anim_speed, 100.0)
+    }
+
+    /// How many of the title and the rows, from the top, are all in.
+    fn settled(&self) -> usize {
+        self.motion.entered.map_or(usize::MAX, |t| settled_after(self.passed(t), self.motion.tab_fade))
     }
 
     /// How far card `i` (0 = the page title) has come in: (how far below its place it still
@@ -2947,7 +3130,7 @@ impl Settings {
             && let Some(p) = i.checked_sub(1).and_then(|i| self.rows.placed.get(i))
             && let Some(&(_, from, new)) = shift.rows.iter().find(|r| r.0 == p.row.key)
         {
-            let t = (shift.since.elapsed().as_secs_f32() * 1000.0 / SHIFT_MS).min(1.0);
+            let t = (self.passed(shift.since) / SHIFT_MS).min(1.0);
             let e = 1.0 - (1.0 - t).powi(3);
             return (from * (1.0 - e), if new { e } else { 1.0 });
         }
@@ -2967,10 +3150,10 @@ impl Settings {
     fn entered_by(&self, i: usize) -> f32 {
         let Some(t0) = self.motion.entered else { return 1.0 };
         if self.motion.tab_fade {
-            let p = (t0.elapsed().as_secs_f32() / 0.15).min(1.0);
+            let p = (self.passed(t0) / TAB_FADE_MS).min(1.0);
             return p * p * (3.0 - 2.0 * p);
         }
-        let ms = t0.elapsed().as_secs_f32() * 1000.0 - (i.min(12) as f32) * ENTER_STAGGER_MS;
+        let ms = self.passed(t0) - i.min(ENTER_LAST) as f32 * ENTER_STAGGER_MS;
         let p = (ms / ENTER_MS).clamp(0.0, 1.0);
         1.0 - (1.0 - p).powi(3)
     }
@@ -3468,7 +3651,8 @@ impl Settings {
         let mut busy = false;
         // Only what moved is painted, so it notes how things were.
         let (glows, holds, knobs, tab) = (self.motion.glows.clone(), self.motion.holds.clone(), self.motion.knobs.clone(), self.motion.tab.1);
-        let entering = self.motion.entered.is_some() || self.motion.shift.is_some();
+        let shifting = self.motion.shift.is_some();
+        let entering = self.motion.entered.is_some() || shifting;
         let flashed = self.navigation.flash.map(|f| f.0);
         let slid = self.motion.slider.map(|s| s.key);
         if let Some(mut slider) = self.motion.slider {
@@ -3574,7 +3758,7 @@ impl Settings {
         // The page scrolls by itself (see `sheet`): this only keeps up with where it is.
         busy |= self.steer();
         if let Some(shift) = &self.motion.shift {
-            if shift.since.elapsed().as_secs_f32() * 1000.0 >= SHIFT_MS {
+            if self.passed(shift.since) >= SHIFT_MS {
                 self.motion.shift = None;
             } else {
                 busy = true;
@@ -3582,8 +3766,7 @@ impl Settings {
         }
         // The page coming in.
         if let Some(t0) = self.motion.entered {
-            let total = if self.motion.tab_fade { 150.0 } else { ENTER_MS + 12.0 * ENTER_STAGGER_MS };
-            if t0.elapsed().as_secs_f32() * 1000.0 >= total {
+            if self.passed(t0) >= entrance_ms(self.rows.placed.len(), self.motion.tab_fade) {
                 self.motion.entered = None;
             } else {
                 busy = true;
@@ -3608,10 +3791,13 @@ impl Settings {
             };
             self.motion.dirty[layer] = Some(join(self.motion.dirty[layer], r));
         }
-        // The whole window: a page coming in, or nothing laid out yet.
-        if entering || self.rows.placed.is_empty() {
+        if self.rows.placed.is_empty() {
+            // Nothing laid out yet: the whole window.
             self.motion.painted = now;
             self.repaint();
+        } else if entering {
+            self.motion.painted = now;
+            let _ = self.paint_coming(shifting);
         } else if self.motion.dirty.iter().any(Option::is_some) && (!busy || urgent || now.duration_since(self.motion.painted).as_secs_f32() >= 0.015) {
             self.motion.painted = now;
             let [still, page] = std::mem::take(&mut self.motion.dirty);
@@ -3859,7 +4045,7 @@ impl Settings {
                 pixels.extend_from_slice(std::slice::from_raw_parts(map.bits.add(y as usize * map.pitch as usize),(w*4) as usize));
             }
             cpu.Unmap()?;
-            Ok(crate::snapshot::Snap { pixels,w,h,taken:Instant::now(),inset:(0,0,0,0),dark:self.dark,no_border:true,shadow:true })
+            Ok(crate::snapshot::Snap { pixels,w,h,taken:Instant::now(),inset:self.inset,dark:self.dark,no_border:true,shadow:true })
         }
     }
 
@@ -3877,6 +4063,7 @@ impl Settings {
     /// scrolled to).
     fn paint(&mut self) -> Result<()> {
         self.motion.dirty = [None; 2];
+        self.motion.settled = self.settled();
         self.art.canvas.frame(self.page_area())?;
         let still = self.paint_still(None);
         self.art.canvas.drawn = None;
@@ -3885,6 +4072,43 @@ impl Settings {
         self.paint_bar()?;
         self.steer();
         still
+    }
+
+    /// A frame of a page coming in, or of rows that come and go: only what still moves, and what
+    /// was to be painted anyway. (`shifting`: rows came or went, up to this very frame.)
+    fn paint_coming(&mut self, shifting: bool) -> Result<()> {
+        let [mut still, page] = std::mem::take(&mut self.motion.dirty);
+        let now = self.settled();
+        let settled = std::mem::replace(&mut self.motion.settled, now);
+        // With tabs the title stays put with them, apart from the page: it comes in all the same.
+        if settled == 0 && !self.rows.tabs.is_empty() && !self.motion.tab_fade && !shifting {
+            still = Some(join(still, rect((NAV_W * self.s).floor(), 0.0, self.w, 160.0 * self.s)));
+        }
+        if let Some(part) = still {
+            self.paint_still(Some(part))?;
+        }
+        if self.art.canvas.drawn.is_none() {
+            let (top, bottom) = self.showing();
+            self.draw_page(top, bottom);
+        } else {
+            let from = if shifting { Some(0.0) } else { self.unsettled_from(settled) };
+            let area = self.page_area();
+            let moving = from.map(|y| rect(area.left as f32, y, area.right as f32, PAST_THE_END));
+            if let Some(part) = moving.map_or(page, |m| Some(join(page, m))) {
+                self.paint_page(part)?;
+            }
+        }
+        self.paint_bar()
+    }
+
+    /// From where down the page things still come in when the first `settled` of its title and rows
+    /// are there. None: everything is.
+    fn unsettled_from(&self, settled: usize) -> Option<f32> {
+        match settled {
+            0 | 1 => Some(0.0),
+            // (From the row above it: its header, and the edge of its card.)
+            n => self.rows.placed.get(n - 1).map(|_| self.rows.placed[n - 2].card.bottom - 10.0 * self.s),
+        }
     }
 
     /// From where to where the page shows, until it's where it's going.
@@ -3969,11 +4193,15 @@ impl Settings {
             ctx.Clear(Some(&rgba(bg,bg,bg,if opaque {1.0} else {0.0})));
             // DWM supplies the live material outside the drawing surface. Approximate
             // it in the animation from wallpaper only, never other windows' pixels.
-            if opaque && self.backdrop.available && self.backdrop.material != DWMSBT_NONE
+            if let Some([r, g, b]) = self.flat.filter(|_| opaque) {
+                ctx.Clear(Some(&rgba(r, g, b, 1.0)));
+            } else if opaque && self.backdrop.available && self.backdrop.material != DWMSBT_NONE
                 && let Some((monitor, ready)) = &self.wallpaper
                 && let Some(pic) = ready.get()
+                && let acrylic = self.dark && self.backdrop.material == DWMSBT_TRANSIENTWINDOW
+                && let pixels = if acrylic { std::borrow::Cow::Owned(dark_acrylic(&pic.pixels)) } else { std::borrow::Cow::Borrowed(&pic.pixels[..]) }
                 && let Ok(bitmap) = ctx.CreateBitmap(D2D_SIZE_U { width: pic.w, height: pic.h },
-                    Some(pic.pixels.as_ptr().cast()), pic.w * 4, &crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_NONE))
+                    Some(pixels.as_ptr().cast()), pic.w * 4, &crate::gfx::icon_bitmap_properties(D2D1_BITMAP_OPTIONS_NONE))
             {
                 let origin = crate::gfx::origin(self.hwnd);
                 {
@@ -3981,7 +4209,7 @@ impl Settings {
                         (monitor.right-origin.x) as f32, (monitor.bottom-origin.y) as f32);
                     // (Behind a mirrored window, the same place counted from its right edge.)
                     let area = if self.gfx.mirrored() { rect(self.w - area.right, area.top, self.w - area.left, area.bottom) } else { area };
-                    let amount = if self.backdrop.material == DWMSBT_MAINWINDOW { 0.16 } else { 0.40 };
+                    let amount = if acrylic { 1.0 } else if self.backdrop.material == DWMSBT_MAINWINDOW { 0.16 } else { 0.40 };
                     ctx.show_bitmap(&bitmap, Some(&area), amount, D2D1_INTERPOLATION_MODE_LINEAR, None);
                 }
             }
@@ -3992,9 +4220,7 @@ impl Settings {
                     Ok(())
                 };
                 let stroke_rr = |r: D2D_RECT_F, rad: f32, c: D2D1_COLOR_F, a: f32| -> Result<()> {
-                    let h = 0.5 * s.max(1.0).round();
-                    let r = rect(r.left + h, r.top + h, r.right - h, r.bottom - h);
-                    ctx.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: rad, radiusY: rad }, &brush(c, a)?, s.max(1.0).round(), None);
+                    ctx.DrawRoundedRectangle(&crate::gfx::ring(r, rad, s.max(1.0).round()), &brush(c, a)?, s.max(1.0).round(), None);
                     Ok(())
                 };
                 let circle = |x: f32, y: f32, r: f32, c: D2D1_COLOR_F, a: f32| -> Result<()> {
@@ -4284,7 +4510,7 @@ impl Settings {
                 }
                 // (And those on their way out, fading where they were while the rest close up.)
                 let shift = self.motion.shift.as_ref().filter(|_| layer != Layer::Still);
-                let t = shift.map_or(1.0, |sh| (sh.since.elapsed().as_secs_f32() * 1000.0 / SHIFT_MS).min(1.0));
+                let t = shift.map_or(1.0, |sh| (self.passed(sh.since) / SHIFT_MS).min(1.0));
                 let gone = shift.map_or(&[][..], |sh| &sh.gone[..]);
                 let groups = if soft && shift.is_some() { self.moving_groups() } else { Vec::new() };
                 for (keys, group, a) in &groups {
@@ -4804,6 +5030,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(hit as isize)
             }
             WM_SYSCOMMAND if wp.0 as u32 & 0xfff0 == SC_MINIMIZE => {
+                grow::stop();
                 if let Some(engine) = crate::ENGINE.with_borrow(Clone::clone) {
                     crate::for_each_dock(|dock| dock.prepare_settings_minimize(hwnd));
                     crate::snapshot_before_minimize(hwnd);
@@ -4811,6 +5038,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     crate::refresh_soon();
                     LRESULT(0)
                 } else { DefWindowProcW(hwnd, msg, wp, lp) }
+            }
+            WM_SYSCOMMAND if wp.0 as u32 & 0xfff0 == SC_MAXIMIZE || (wp.0 as u32 & 0xfff0 == SC_RESTORE && IsZoomed(hwnd).as_bool()) => {
+                if !IsIconic(hwnd).as_bool() && zooms(hwnd, wp.0) { LRESULT(0) } else { DefWindowProcW(hwnd, msg, wp, lp) }
             }
             WM_EXITSIZEMOVE => {
                 with(|s| s.warm_wallpaper());
@@ -4999,6 +5229,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
                 // Light/dark theme or accent colour changed.
+                crate::tiles::colours_changed();
                 with(|s| {
                     // A new wallpaper: read it again for the pictures of the glass types.
                     if msg == WM_SETTINGCHANGE && wp.0 == SPI_SETDESKWALLPAPER.0 as usize {
@@ -5107,7 +5338,7 @@ mod tests {
         "back_up", "recover_backup", "export_settings", "import_settings",
         "icon_size", "magnification", "magnify_range", "icon_style", "icon_theme", "icon_tint", "icon_shape", "indicator_style", "indicator_color",
         "background", "glass_theme", "steady_blur", "show_in_recordings", "background_opacity", "corner_radius", "padding", "spacing", "pill_spacing", "bottom_margin", "dock_edge", "reserve_space", "hover_glide", "show_labels", "show_widget_labels", "show_status_labels", "app_label_delay_ms", "widget_label_delay_ms", "liquid_bend",
-        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "liquid_same", "liquid_follow", "liquid_reset", "top_bar", "bar_style", "bar_size", "bar_icon", "bar_picture", "bar_window_menu", "bar_search", "bar_date", "bar_language", "bar_tips", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
+        "liquid_blur", "liquid_vivid", "liquid_dark", "liquid_rim", "liquid_same", "liquid_follow", "liquid_reset", "top_bar", "bar_style", "bar_match", "bar_size", "bar_icon", "bar_picture", "bar_window_menu", "bar_search", "bar_date", "bar_language", "bar_tips", "search_calculator", "search_units", "search_custom", "addon_name", "addon_keyword", "addon_url", "addon_create", "addon_folder",
         "search_learning", "search_file_learning", "search_frequent", "search_reset_learning", "search_reset_files", "search_excluded_folders",
         "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_work", "search_sync_folder", "search_limit", "search_shortcut",
         "language",
