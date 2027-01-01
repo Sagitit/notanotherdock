@@ -155,8 +155,13 @@ struct State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static WANTED: AtomicUsize = AtomicUsize::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
-/// Wakes the reader early (the city or unit changed).
-static NUDGE: AtomicBool = AtomicBool::new(false);
+/// What the reader sleeps on, rung when the city or unit changes, or its widget can be seen again.
+static BELL: super::Bell = super::Bell::new();
+
+/// Has the reader look whether a fetch is due.
+pub(super) fn wake() {
+    BELL.ring();
+}
 
 const EVERY: Duration = Duration::from_secs(15 * 60);
 /// A reading this old (seconds), and not replaceable, is shown greyed: four fetches' worth.
@@ -181,40 +186,49 @@ pub fn known_place() -> Option<(f64, f64)> {
     STATE.lock().ok()?.as_ref()?.place.as_ref().map(|p| (p.0, p.1))
 }
 
-/// Fetches when the city or unit changed, every 15 minutes, and sooner after a failure.
+impl State {
+    /// How long until the next fetch (none: at once).
+    fn due_in(&self, now: Instant) -> Duration {
+        match self.fetched {
+            Some(t) if self.want == self.got_for => {
+                let every = if self.failed { super::retry_after(self.misses) } else { EVERY };
+                every.saturating_sub(now.saturating_duration_since(t))
+            }
+            _ => Duration::ZERO,
+        }
+    }
+}
+
+/// Fetches when the city or unit changed, every 15 minutes, and sooner after a failure. In between,
+/// and while nobody can see the weather, it sleeps.
 fn start() {
     if STARTED.swap(true, Ordering::Relaxed) {
         return;
     }
-    std::thread::spawn(|| {
+    let started = std::thread::Builder::new().name("weather".into()).spawn(|| {
         loop {
             if WANTED.load(Ordering::Relaxed) == 0 {
                 STARTED.store(false, Ordering::Relaxed);
                 return;
             }
-            let job = with_state(|st| {
-                let due = match st.fetched {
-                    None => true,
-                    Some(t) => t.elapsed() >= if st.failed { super::retry_after(st.misses) } else { EVERY },
-                };
-                (st.want != st.got_for || due).then(|| (st.want.clone(), st.place.clone().filter(|_| st.want.0 == st.got_for.0)))
+            let seen = super::seen(WidgetId::Weather);
+            let (want, known, left) = with_state(|st| {
+                let place = st.place.clone().filter(|_| st.want.0 == st.got_for.0);
+                (st.want.clone(), place, Some(st.due_in(Instant::now())))
             })
-            .flatten();
-            if let Some(((city, fahrenheit), known)) = job {
-                if !city.trim().is_empty() && super::dock_shown() {
-                    fetch(&city, fahrenheit, known);
-                    crate::media::poke();
-                }
+            .unwrap_or_default();
+            let left = left.filter(|_| seen && !want.0.trim().is_empty());
+            if left.is_some_and(|l| l.is_zero()) {
+                fetch(&want.0, want.1, known);
+                crate::media::poke();
+                continue;
             }
-            // Sleep, waking early when nudged.
-            for _ in 0..50 {
-                if NUDGE.swap(false, Ordering::Relaxed) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(200));
-            }
+            BELL.wait(super::sleep_for(left));
         }
     });
+    if started.is_err() {
+        STARTED.store(false, Ordering::Relaxed);
+    }
 }
 
 fn fetch(city: &str, fahrenheit: bool, known: Option<(f64, f64, String)>) {
@@ -321,13 +335,23 @@ impl Default for WeatherWidget {
 
 impl Drop for WeatherWidget {
     fn drop(&mut self) {
-        WANTED.fetch_sub(1, Ordering::Relaxed);
+        if WANTED.fetch_sub(1, Ordering::Relaxed) == 1 {
+            BELL.ring();
+        }
     }
 }
 
 /// "21°". (Just under zero is "0°", not "-0°".)
 pub fn degrees(t: f32) -> String {
     format!("{:.0}\u{B0}", t.round() + 0.0)
+}
+
+/// How many of the hours ahead the widget has room for.
+const HOURS: usize = 5;
+
+/// What the widget draws of the hours ahead: each one's name, sky and temperature.
+fn hours_drawn(hours: &[Ahead]) -> Vec<(&str, u32, bool, String)> {
+    hours.iter().take(HOURS).map(|h| (h.name.as_str(), h.code, h.day, degrees(h.high))).collect()
 }
 
 impl WeatherWidget {
@@ -366,7 +390,7 @@ impl Widget for WeatherWidget {
         let look = with_state(|st| {
             if st.want != want {
                 st.want = want.clone();
-                NUDGE.store(true, Ordering::Relaxed);
+                BELL.ring();
             }
             let fresh = st.got_for == want;
             Look {
@@ -392,8 +416,10 @@ impl Widget for WeatherWidget {
     fn key(&self, _ctx: &Ctx) -> String {
         let l = &self.look;
         let look = _ctx.cfg.dock_look();
-        let hint = look.and(l.now).and_then(|n| crate::cards::win::next_change(n.code, &l.ahead.hours));
-        format!("{}|{:?}|{}|{}|{}|{hint:?}|{:?}|{}", l.city, l.now, l.stale, l.unknown, l.fahrenheit, l.ahead.hours.first().map(|h| &h.name), look.map_or(0, crate::cards::win::chips::face))
+        let first = l.ahead.hours.first().map(|h| &h.name);
+        // (What's drawn of the hours ahead, in the looks that draw them.)
+        let ahead = look.and(l.now).map(|n| (crate::cards::win::next_change(n.code, &l.ahead.hours), hours_drawn(&l.ahead.hours)));
+        format!("{}|{:?}|{}|{}|{}|{first:?}|{ahead:?}|{}", l.city, l.now, l.stale, l.unknown, l.fahrenheit, look.map_or(0, crate::cards::win::chips::face))
     }
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {
@@ -433,7 +459,7 @@ impl Widget for WeatherWidget {
                 range: crate::lang::tf("High {}, low {}", &[&(degrees(now.high)), &(degrees(now.low))]),
                 hint: next_change(now.code, &l.ahead.hours),
                 brief: format!("H:{} L:{}", degrees(now.high), degrees(now.low)),
-                hours: l.ahead.hours.iter().take(5).cloned().collect(),
+                hours: l.ahead.hours.iter().take(HOURS).cloned().collect(),
             };
             let turn = chips::Turn { first: &mut 0, drawn_first: &mut 0, flow: &mut self.flow };
             return chips::draw(ctx, surface, look, &[chip], turn).map(|s| s.drawn);
@@ -621,6 +647,36 @@ mod tests {
     fn city_goes_into_the_address_safely() {
         assert_eq!(place_url("New York"), "https://geocoding-api.open-meteo.com/v1/search?name=New%20York&count=1");
         assert_eq!(place_url("Zürich&x"), "https://geocoding-api.open-meteo.com/v1/search?name=Z%C3%BCrich%26x&count=1");
+    }
+
+    #[test]
+    fn the_reader_sleeps_until_a_fetch_is_due() {
+        let now = Instant::now();
+        let dubai = ("Dubai".to_string(), false);
+        let mut st = State { want: dubai.clone(), ..Default::default() };
+        assert!(st.due_in(now).is_zero(), "never fetched");
+        (st.got_for, st.fetched) = (dubai, Some(now));
+        assert_eq!(st.due_in(now), EVERY);
+        assert_eq!(st.due_in(now + Duration::from_secs(60)), EVERY - Duration::from_secs(60));
+        assert!(st.due_in(now + EVERY).is_zero());
+        (st.failed, st.misses) = (true, 1);
+        assert_eq!(st.due_in(now), super::super::retry_after(1), "sooner after a failure");
+        st.want.1 = true;
+        assert!(st.due_in(now).is_zero(), "at once in another unit");
+    }
+
+    #[test]
+    fn an_hour_ahead_that_changes_is_drawn_again() {
+        #[allow(clippy::needless_update)]
+        let hour = |high: f32, code| Ahead { name: "7 PM".into(), code, day: true, high, ..Default::default() };
+        let was = [hour(21.2, 1), hour(20.0, 1)];
+        // The temperature or the sky of a later hour, which the hint about rain says nothing of.
+        assert_ne!(hours_drawn(&was), hours_drawn(&[hour(21.2, 1), hour(18.0, 1)]));
+        assert_ne!(hours_drawn(&was), hours_drawn(&[hour(21.2, 1), hour(20.0, 3)]));
+        // Nothing seen changes: it isn't drawn for that.
+        assert_eq!(hours_drawn(&was), hours_drawn(&[hour(21.4, 1), hour(20.1, 1)]));
+        let more = [hour(21.2, 1), hour(21.2, 1), hour(21.2, 1), hour(21.2, 1), hour(21.2, 1), hour(3.0, 71)];
+        assert_eq!(hours_drawn(&more), hours_drawn(&more[..5]));
     }
 
     #[test]

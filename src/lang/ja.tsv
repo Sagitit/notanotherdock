@@ -332,6 +332,13 @@ the download is too big	ダウンロードが大きすぎます
 {minutes}m ago	{minutes}分前
 {}h ago	{}時間前
 {}d ago	{}日前
+{} now	{} 使用中
+{} recently	{} 最近使用
+Reading saved {} ago	{}前に保存した読み取り
+{}m	{}分
+{}h {}m	{}時間{}分
+{}d {}h	{}日{}時間
+config.json has a mistake in it, so the change wasn't saved over it. Fix the mistake (or undo your edit) and try again.	config.json に誤りがあるため、変更は保存されませんでした。誤りを直すか、編集を元に戻してから、もう一度お試しください。
 Best power efficiency	トップ クラスの電力効率
 Balanced	バランス
 Best performance	最適なパフォーマンス

@@ -332,6 +332,13 @@ the download is too big	загрузка слишком большая
 {minutes}m ago	{minutes} мин назад
 {}h ago	{} ч назад
 {}d ago	{} дн. назад
+{} now	{} сейчас
+{} recently	{} недавно
+Reading saved {} ago	Данные сохранены {} назад
+{}m	{} мин
+{}h {}m	{} ч {} мин
+{}d {}h	{} дн. {} ч
+config.json has a mistake in it, so the change wasn't saved over it. Fix the mistake (or undo your edit) and try again.	В config.json есть ошибка, поэтому изменение не сохранено. Исправьте ошибку (или отмените свою правку) и попробуйте ещё раз.
 Best power efficiency	Максимальная экономия
 Balanced	Сбалансированный
 Best performance	Максимальная производительность

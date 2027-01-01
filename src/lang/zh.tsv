@@ -332,6 +332,13 @@ the download is too big	下载内容过大
 {minutes}m ago	{minutes}分钟前
 {}h ago	{}小时前
 {}d ago	{}天前
+{} now	{} 正在使用
+{} recently	{} 最近使用
+Reading saved {} ago	{}前保存的读数
+{}m	{}分钟
+{}h {}m	{}小时{}分钟
+{}d {}h	{}天{}小时
+config.json has a mistake in it, so the change wasn't saved over it. Fix the mistake (or undo your edit) and try again.	config.json 中有错误，因此未将更改保存到该文件。请修正错误（或撤销您的编辑），然后重试。
 Best power efficiency	最佳能效
 Balanced	平衡
 Best performance	最佳性能

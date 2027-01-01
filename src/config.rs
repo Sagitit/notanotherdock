@@ -216,6 +216,11 @@ mod tests {
         assert_eq!(may_save(Some(&good), "older text"), SaveCheck::ChangedElsewhere);
         // Hand-edited with a mistake: the dock keeps its hands off it.
         assert_eq!(may_save(Some("{ \"icon_size\": 48,, }"), "{ \"icon_size\": 48,, }"), SaveCheck::Broken);
+        // Emptied by a power cut before the dock started: there's nothing in it to keep.
+        assert_eq!(may_save(Some(""), ""), SaveCheck::Ok);
+        assert_eq!(may_save(Some("\0\0\0\0"), "\0\0\0\0"), SaveCheck::Ok);
+        // Emptied while the dock runs: someone may be in the middle of saving it.
+        assert_eq!(may_save(Some(""), "{}"), SaveCheck::Broken);
     }
 
     #[test]
@@ -377,7 +382,7 @@ impl Config {
                 crate::diagnostics::fault(crate::diagnostics::Fault::SettingsConflict);
                 Err(io::Error::other(crate::lang::t("Settings changed elsewhere. Reloaded the file. Please repeat your change.")))
             }
-            SaveCheck::Broken => Err(io::Error::other("Fix config.json before saving. The file has been preserved.")),
+            SaveCheck::Broken => Err(io::Error::other(crate::lang::t("config.json has a mistake in it, so the change wasn't saved over it. Fix the mistake (or undo your edit) and try again."))),
             SaveCheck::Ok => self.save_with(path, durable, committed),
         }
     }
@@ -507,6 +512,9 @@ pub enum SaveCheck {
 pub fn may_save(on_disk: Option<&str>, loaded: &str) -> SaveCheck {
     match on_disk {
         None => SaveCheck::Ok,
+        // Nothing in it, the way a power cut can leave a file, and the dock started from the backup:
+        // there's nobody's edit to lose, and refusing would mean no setting could be changed again.
+        Some(text) if text == loaded && text.chars().all(|c| c == '\0' || c.is_whitespace()) => SaveCheck::Ok,
         Some(text) if serde_json::from_str::<Config>(text.trim_start_matches('\u{feff}')).is_err() => SaveCheck::Broken,
         Some(text) if text != loaded => SaveCheck::ChangedElsewhere,
         Some(_) => SaveCheck::Ok,

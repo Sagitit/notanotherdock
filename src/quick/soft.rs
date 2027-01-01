@@ -258,7 +258,7 @@ pub(super) fn recent(used: Option<&crate::recent::Used>) -> D2D_RECT_F {
 }
 
 fn recent_words(used: &crate::recent::Used) -> String {
-    format!("{} {}", used.app, if used.now { "now" } else { "recently" })
+    if used.now { crate::lang::tf("{} now", &[&used.app]) } else { crate::lang::tf("{} recently", &[&used.app]) }
 }
 
 fn symbol(tile: Tile) -> Option<Symbol> {

@@ -1085,6 +1085,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             // top may have to be made again.
             if msg == WM_POWERBROADCAST && (wp.0 as u32 == PBT_APMRESUMEAUTOMATIC || wp.0 as u32 == PBT_APMRESUMESUSPEND) {
                 sync_soon();
+                widgets::wake_readers();
             }
             DefWindowProcW(hwnd, msg, wp, lp)
         },

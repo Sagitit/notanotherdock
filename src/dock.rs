@@ -4956,7 +4956,7 @@ impl Dock {
             }
             config::SaveCheck::Broken => {
                 crate::diagnostics::fault(crate::diagnostics::Fault::SettingsInvalid);
-                let error = std::io::Error::other("config.json has a mistake in it, so the change wasn't saved over it. Fix the mistake (or undo your edit) and try again.");
+                let error = std::io::Error::other(crate::lang::t("config.json has a mistake in it, so the change wasn't saved over it. Fix the mistake (or undo your edit) and try again."));
                 config::report_save_error(self.hwnd, &error);
                 return false;
             }

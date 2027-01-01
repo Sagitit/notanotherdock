@@ -340,30 +340,70 @@ fn to_note(n: &UserNotification) -> Option<(i64, Note)> {
     Some((time, Note { id, app, aumid, title, body, when: when(time), time, icon: None }))
 }
 
-/// How long ago a notification came, in short: "now", "32m ago", "5h ago", "Yesterday", "3d ago".
+/// How long ago a notification came, in short: "Now", "32m ago", "5h ago", "Yesterday", "3d ago".
 /// The date after a week.
 pub fn ago(note: &Note) -> String {
+    if note.time == 0 {
+        return note.when.clone();
+    }
     let now = unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
     let now = ((now.dwHighDateTime as i64) << 32) | now.dwLowDateTime as i64;
-    if note.time == 0 { note.when.clone() } else { short_ago((now - note.time) / 600_000_000).unwrap_or_else(|| note.when.clone()) }
+    let days = local_day(now).zip(local_day(note.time)).map_or((now - note.time) / DAY, |(now, then)| now - then);
+    short_ago((now - note.time) / 600_000_000, days).unwrap_or_else(|| when(note.time))
 }
 
-fn short_ago(minutes: i64) -> Option<String> {
-    Some(match minutes {
-        ..1 => "now".into(),
-        1..60 => crate::lang::tf("{minutes}m ago", &[&(minutes)]),
-        60..1440 => crate::lang::tf("{}h ago", &[&(minutes / 60)]),
-        1440..2880 => crate::lang::t("Yesterday").into(),
-        2880..10080 => crate::lang::tf("{}d ago", &[&(minutes / 1440)]),
+/// A day in Windows' 100-nanosecond steps.
+const DAY: i64 = 864_000_000_000;
+
+/// The day it is on the clock here at that time, counted from long ago: one more from midnight on.
+fn local_day(universal: i64) -> Option<i64> {
+    use windows::Win32::System::Time::SystemTimeToFileTime;
+    let mut ft = FILETIME { dwLowDateTime: universal as u32, dwHighDateTime: (universal >> 32) as u32 };
+    let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    unsafe {
+        FileTimeToSystemTime(&ft, &mut utc).ok()?;
+        SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).ok()?;
+        SystemTimeToFileTime(&local, &mut ft).ok()?;
+    }
+    Some(((((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64) / DAY as u64) as i64)
+}
+
+/// `minutes` ago, `days` being how many midnights were in between: what came at 11 PM was "2h ago"
+/// at 1 AM as far as the clock goes, but yesterday.
+fn short_ago(minutes: i64, days: i64) -> Option<String> {
+    Some(match (minutes, days) {
+        (..1, _) => crate::lang::t("Now").into(),
+        // (The last hour is told in minutes, past midnight too.)
+        (1..60, _) => crate::lang::tf("{minutes}m ago", &[&(minutes)]),
+        (_, ..1) => crate::lang::tf("{}h ago", &[&(minutes / 60)]),
+        (_, 1) => crate::lang::t("Yesterday").into(),
+        (_, 2..7) => crate::lang::tf("{}d ago", &[&(days)]),
         _ => return None,
     })
 }
 
 #[test]
 fn times_are_told_as_how_long_ago() {
-    let say = |m| short_ago(m).unwrap_or_default();
-    assert_eq!([0, 32, 60, 1439, 1440, 4320].map(say), ["now", "32m ago", "1h ago", "23h ago", "Yesterday", "3d ago"]);
-    assert_eq!(short_ago(10080), None);
+    let say = |(m, d)| short_ago(m, d).unwrap_or_default();
+    assert_eq!([(-5, 0), (0, 0), (32, 0), (60, 0), (1439, 0)].map(say), ["Now", "Now", "32m ago", "1h ago", "23h ago"]);
+    // Just past midnight: still minutes for the first hour, then yesterday.
+    assert_eq!([(0, 1), (59, 1), (60, 1), (120, 1)].map(say), ["Now", "59m ago", "Yesterday", "Yesterday"]);
+    // 11 PM on Monday, seen at 5 AM on Wednesday: 30 hours, but two days back.
+    assert_eq!(say((30 * 60, 2)), "2d ago");
+    // 1 AM on Monday, seen at 11 PM on Tuesday: 46 hours, and yesterday.
+    assert_eq!(say((46 * 60, 1)), "Yesterday");
+    // The days the clocks change are 23 or 25 hours long.
+    assert_eq!([(23 * 60, 1), (24 * 60 + 30, 0)].map(say), ["Yesterday", "24h ago"]);
+    assert_eq!([(6 * 1440, 6), (6 * 1440 + 60, 7), (7 * 1440, 7)].map(|(m, d)| short_ago(m, d)), [Some("6d ago".into()), None, None]);
+}
+
+#[test]
+fn a_day_here_starts_at_midnight_here() {
+    // From one noon to the next there's one midnight, whatever the time zone. (1 January 2026, 12:00 UTC.)
+    let start = 134_117_424_000_000_000;
+    let days: Vec<i64> = (0..400).map(|d| local_day(start + d * DAY).unwrap()).collect();
+    assert!(days.windows(2).all(|w| (0..=2).contains(&(w[1] - w[0]))));
+    assert!((398..=400).contains(&(days[399] - days[0])));
 }
 
 /// "4:44 PM" for today, the short date before that.

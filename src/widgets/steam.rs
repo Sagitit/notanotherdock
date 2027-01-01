@@ -413,7 +413,7 @@ impl Watch {
                     let logged = if a.stage > 0 { a.stage_done } else { a.download_done };
                     let fresh = self.disk.get(&id).filter(|(at,phase,_)| *phase == a.phase
                         && at.elapsed() < std::time::Duration::from_secs(15)).map(|(_,_,b)| *b);
-                    let (on_disk,saved) = if logged > 0 || lib.is_empty() || !super::dock_shown() {
+                    let (on_disk,saved) = if logged > 0 || lib.is_empty() || !super::seen(WidgetId::Steam) {
                         self.scans.remove(&id);
                         (None,0)
                     } else if let Some(value) = fresh { value } else {
@@ -426,7 +426,7 @@ impl Watch {
                         let result = if saved > 0 { ScanStep::Done(None) } else {
                             self.scans.entry(id).or_insert_with(|| DiskScan {
                                 pending: vec![root.join("downloading").join(id.to_string())], ..Default::default()
-                            }).step(|| WATCH.load(Ordering::Relaxed) && super::dock_shown())
+                            }).step(|| WATCH.load(Ordering::Relaxed) && super::seen(WidgetId::Steam))
                         };
                         match result {
                             ScanStep::Pending => (None,0),
@@ -535,7 +535,7 @@ fn start() {
                     return;
                 }
             }
-            if !super::dock_shown() {
+            if !super::seen(WidgetId::Steam) {
                 if let Some(w) = &mut watch { w.scans.clear(); }
                 std::thread::sleep(Duration::from_secs(3));
                 continue;

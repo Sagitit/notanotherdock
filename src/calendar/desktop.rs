@@ -514,6 +514,7 @@ fn see_off(cfg: &Config, hwnd: HWND) {
     unsafe {
         let _ = KillTimer(hwnd, TIMER_TICK);
         let _ = KillTimer(hwnd, TIMER_LIVELY);
+        crate::widgets::set_card_seen(hwnd.0 as isize, None, false);
         SetWindowLongW(hwnd, GWL_EXSTYLE, GetWindowLongW(hwnd, GWL_EXSTYLE) | WS_EX_TRANSPARENT.0 as i32);
     }
     let from = SOLID.with_borrow(|s| s.get(&(hwnd.0 as isize)).copied().unwrap_or(255));
@@ -522,6 +523,7 @@ fn see_off(cfg: &Config, hwnd: HWND) {
 
 fn destroy(hwnd: HWND) {
     keep_solid(hwnd, 255);
+    crate::widgets::set_card_seen(hwnd.0 as isize, None, false);
     unsafe {
         let _ = DestroyWindow(hwnd);
     }
@@ -1294,6 +1296,7 @@ pub(crate) fn sync(engine: &Rc<Engine>, cfg: &Config) {
                 None => c.draw(&d.canvas, &mut d.walls, cfg, true),
             }
             if fresh {
+                crate::widgets::set_card_seen(c.hwnd.0 as isize, c.kind.widget(), c.kind.widget().is_some());
                 show(c.hwnd);
                 order(c.hwnd);
                 if comes {
@@ -2392,6 +2395,7 @@ fn tick(hwnd: HWND) {
         }
         if let Some(c) = d.cards.iter_mut().find(|c| c.hwnd == hwnd) {
             let seen = !c.covered();
+            crate::widgets::set_card_seen(hwnd.0 as isize, c.kind.widget(), seen && c.kind.widget().is_some());
             if c.drawn.is_none() || seen {
                 c.draw(&d.canvas, &mut d.walls, &d.cfg, false);
             }

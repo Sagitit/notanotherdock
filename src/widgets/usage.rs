@@ -377,7 +377,7 @@ impl Widget for UsageWidget {
             entries.push(Entry::Label(if elapsed < 60 {
                 crate::lang::t("Reading saved just now").into()
             } else {
-                format!("Reading saved {} ago", duration(elapsed, false))
+                crate::lang::tf("Reading saved {} ago", &[&(duration(elapsed, false))])
             }));
         } else {
             entries.push(Entry::Label(self.message().into()));
@@ -517,9 +517,9 @@ fn window_title(minutes: u64) -> String {
 fn duration(seconds: u64, round_up: bool) -> String {
     let minutes = if round_up { seconds.div_ceil(60) } else { seconds / 60 };
     match minutes {
-        0..=59 => format!("{minutes}m"),
-        60..=1439 => format!("{}h {}m", minutes / 60, minutes % 60),
-        _ => format!("{}d {}h", minutes / 1440, minutes / 60 % 24),
+        0..=59 => crate::lang::tf("{}m", &[&minutes]),
+        60..=1439 => crate::lang::tf("{}h {}m", &[&(minutes / 60), &(minutes % 60)]),
+        _ => crate::lang::tf("{}d {}h", &[&(minutes / 1440), &(minutes / 60 % 24)]),
     }
 }
 

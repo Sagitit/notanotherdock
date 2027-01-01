@@ -345,7 +345,7 @@ fn start() {
             STARTED.store(false, Ordering::Relaxed);
             return;
         }
-        if super::dock_shown() {
+        if super::seen(WidgetId::Battery) {
             let (now, silent) = with_bluetooth(read_devices().unwrap_or_default(), super::bluetooth::connected());
             let quieter = SILENT.lock().is_ok_and(|mut s| std::mem::replace(&mut *s, silent.clone()) != silent);
             let changed = DEVICES.lock().map(|mut d| {

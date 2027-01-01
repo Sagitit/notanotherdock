@@ -117,7 +117,7 @@ fn start(before: Shown, after: Shown) {
             };
             if !gpu { sampler.gpu = None; }
             if !network { sampler.net = None; }
-            if !super::dock_shown() {
+            if !super::seen(WidgetId::Resources) {
                 sampler.pause();
                 away += 1;
                 if away == MINUTE {

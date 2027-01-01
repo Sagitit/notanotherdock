@@ -57,7 +57,7 @@ pub enum Card {
 
 /// One hour or day ahead: its name, the weather code, by day, and the low and high (or the hour's
 /// temperature, twice).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ahead {
     pub name: String,
     pub code: u32,

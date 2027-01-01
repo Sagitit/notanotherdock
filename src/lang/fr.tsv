@@ -332,6 +332,13 @@ the download is too big	le téléchargement est trop volumineux
 {minutes}m ago	il y a {minutes} min
 {}h ago	il y a {} h
 {}d ago	il y a {} j
+{} now	{} maintenant
+{} recently	{} récemment
+Reading saved {} ago	Relevé enregistré il y a {}
+{}m	{} min
+{}h {}m	{} h {} min
+{}d {}h	{} j {} h
+config.json has a mistake in it, so the change wasn't saved over it. Fix the mistake (or undo your edit) and try again.	config.json contient une erreur, la modification n’a donc pas été enregistrée. Corrigez l’erreur (ou annulez votre modification), puis réessayez.
 Best power efficiency	Meilleure efficacité énergétique
 Balanced	Équilibré
 Best performance	Meilleures performances

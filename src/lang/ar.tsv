@@ -332,6 +332,13 @@ the download is too big	التنزيل كبير جدًا
 {minutes}m ago	قبل {minutes} د
 {}h ago	قبل {} س
 {}d ago	قبل {} ي
+{} now	{} الآن
+{} recently	{} مؤخرًا
+Reading saved {} ago	حُفظت القراءة منذ {}
+{}m	{} د
+{}h {}m	{} س {} د
+{}d {}h	{} ي {} س
+config.json has a mistake in it, so the change wasn't saved over it. Fix the mistake (or undo your edit) and try again.	يوجد خطأ في config.json، لذا لم يُحفظ التغيير فوقه. صحّح الخطأ (أو تراجع عن تعديلك) ثم حاول مرة أخرى.
 Best power efficiency	أفضل كفاءة للطاقة
 Balanced	متوازن
 Best performance	أفضل أداء

@@ -332,6 +332,13 @@ the download is too big	डाउनलोड बहुत बड़ा है
 {minutes}m ago	{minutes} मि पहले
 {}h ago	{} घं पहले
 {}d ago	{} दिन पहले
+{} now	{} अभी
+{} recently	{} हाल ही में
+Reading saved {} ago	रीडिंग {} पहले सहेजी गई
+{}m	{} मि
+{}h {}m	{} घं {} मि
+{}d {}h	{} दिन {} घं
+config.json has a mistake in it, so the change wasn't saved over it. Fix the mistake (or undo your edit) and try again.	config.json में एक गलती है, इसलिए बदलाव उस पर सहेजा नहीं गया। गलती ठीक करें (या अपना संपादन वापस लें) और फिर से कोशिश करें।
 Best power efficiency	सर्वश्रेष्ठ पावर दक्षता
 Balanced	संतुलित
 Best performance	सर्वश्रेष्ठ प्रदर्शन

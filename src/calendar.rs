@@ -418,6 +418,7 @@ pub fn close() {
             return None;
         }
         c.open = false;
+        crate::widgets::set_card_seen(c.hwnd.0 as isize, None, false);
         c.ground();
         c.finish_fx();
         c.back = None;
@@ -502,6 +503,7 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
         if c.soft {
             (c.shelf.scroll, c.shelf.scroll_to) = (0.0, 0.0);
             c.stock(true);
+            crate::widgets::set_card_seen(c.hwnd.0 as isize, None, true);
             c.shelf_do(|b, at| b.run(&at.gfx.compositor, true));
             c.let_through(true);
             unsafe {

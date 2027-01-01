@@ -237,6 +237,78 @@ static HIDDEN: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
 static DOCKS_SEEN: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
 /// The top bars on screen.
 static BARS_SHOWN: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+/// What else can be seen, by window: a card on the desktop (its widget), or the notification
+/// center (None: any widget may be in it).
+static CARDS_SEEN: std::sync::Mutex<Vec<(isize, Option<WidgetId>)>> = std::sync::Mutex::new(Vec::new());
+
+/// What a widget's reader sleeps on: until the time it gave, or until there's something to do.
+pub(crate) struct Bell {
+    rung: std::sync::Mutex<bool>,
+    bell: std::sync::Condvar,
+}
+
+impl Bell {
+    pub const fn new() -> Bell {
+        Bell { rung: std::sync::Mutex::new(false), bell: std::sync::Condvar::new() }
+    }
+
+    /// Wakes the reader, or keeps it from falling asleep if it's just about to.
+    pub fn ring(&self) {
+        *self.rung.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.bell.notify_all();
+    }
+
+    /// Sleeps until it's rung, `lasts` at most.
+    pub fn wait(&self, lasts: std::time::Duration) {
+        let mut rung = self.rung.lock().unwrap_or_else(|e| e.into_inner());
+        // (`Condvar`s sometimes wake for nothing: then it goes on sleeping.)
+        let until = std::time::Instant::now() + lasts;
+        while !*rung {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            rung = self.bell.wait_timeout(rung, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        *rung = false;
+    }
+}
+
+/// The longest a reader sleeps. It's rung for all that matters; this is for what it isn't told of
+/// (the PC back from a sleep Windows doesn't tell programs about, say).
+const LONGEST: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long a reader sleeps when its next work is in `left` (None: there's none).
+pub(crate) fn sleep_for(left: Option<std::time::Duration>) -> std::time::Duration {
+    left.map_or(LONGEST, |l| l.min(LONGEST))
+}
+
+/// Has the readers that sleep for long look at once: something can be seen again, or the PC was
+/// asleep (Windows doesn't count that time in a wait, so it would go on for as long as was left).
+pub fn wake_readers() {
+    weather::wake();
+    stocks::wake();
+}
+
+#[test]
+fn a_reader_sleeps_until_its_time_or_until_its_rung() {
+    use std::time::{Duration, Instant};
+    static BELL: Bell = Bell::new();
+    // Rung before it sleeps: it doesn't.
+    BELL.ring();
+    let t = Instant::now();
+    BELL.wait(Duration::from_secs(60));
+    BELL.wait(Duration::from_millis(40));
+    assert!(t.elapsed() >= Duration::from_millis(40) && t.elapsed() < Duration::from_secs(20), "once for each ring");
+    let t = Instant::now();
+    let ringer = std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(30));
+        BELL.ring();
+    });
+    BELL.wait(Duration::from_secs(60));
+    assert!(t.elapsed() < Duration::from_secs(20));
+    ringer.join().unwrap();
+}
 
 /// When a widget was last being resized (widgets that take turns wait while one is).
 static RESIZED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
@@ -263,19 +335,44 @@ pub fn resize_held() -> bool {
     RESIZE_HELD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Whether a widget was being resized in the last `d`.
-pub fn resized_within(d: std::time::Duration) -> bool {
-    if RESIZE_HELD.load(std::sync::atomic::Ordering::Relaxed) {
-        return true;
+/// When a widget was last being resized (now, if one is).
+pub fn resized_at() -> Option<std::time::Instant> {
+    if resize_held() {
+        return Some(std::time::Instant::now());
     }
-    RESIZED.lock().ok().and_then(|r| *r).is_some_and(|t| t.elapsed() < d)
+    RESIZED.lock().ok().and_then(|r| *r)
 }
 
-/// Whether a dock or a top bar is showing (widgets that read things in the background pause while
-/// there's none to see them in).
+/// Whether a dock or a top bar is showing.
 pub fn dock_shown() -> bool {
     let count = |of: &std::sync::Mutex<Vec<isize>>| of.lock().map(|l| l.len()).unwrap_or(0);
     any_shown(count(&HIDDEN), count(&DOCKS_SEEN), count(&BARS_SHOWN))
+}
+
+/// Whether this widget can be seen: with a dock or a top bar, or as a card on the desktop or in the
+/// notification center. (Widgets that read things in the background pause while they can't be.)
+pub fn seen(id: WidgetId) -> bool {
+    dock_shown() || CARDS_SEEN.lock().is_ok_and(|c| card_of(&c, id))
+}
+
+fn card_of(cards: &[(isize, Option<WidgetId>)], id: WidgetId) -> bool {
+    cards.iter().any(|c| c.1.is_none_or(|of| of == id))
+}
+
+/// A card on the desktop (`of`: its widget), or the notification center (None), can be seen, or no
+/// longer: another window is over it, or it's gone.
+pub fn set_card_seen(window: isize, of: Option<WidgetId>, seen: bool) {
+    let Ok(mut cards) = CARDS_SEEN.lock() else { return };
+    let was = cards.iter().position(|c| c.0 == window);
+    match was {
+        Some(i) if !seen => drop(cards.swap_remove(i)),
+        None if seen => {
+            cards.push((window, of));
+            drop(cards);
+            wake_readers();
+        }
+        _ => {}
+    }
 }
 
 /// How long to wait after the `misses`th failed try in a row: soon at first (the network is
@@ -295,8 +392,33 @@ fn widgets_read_while_a_dock_or_a_bar_shows() {
     assert!(any_shown(1, 1, 1));
 }
 
+#[test]
+fn a_card_on_the_desktop_keeps_its_own_widget_read() {
+    // The dock tucked away and no top bar: what's on the desktop still counts.
+    assert!(!any_shown(1, 1, 0));
+    assert!(!card_of(&[], WidgetId::Weather));
+    let desktop = [(1, Some(WidgetId::Weather)), (2, Some(WidgetId::Resources))];
+    assert!(card_of(&desktop, WidgetId::Weather) && card_of(&desktop, WidgetId::Resources));
+    assert!(!card_of(&desktop, WidgetId::Stocks), "one nobody sees needn't be read");
+    // The notification center may have any of them.
+    assert!(WidgetId::ALL.into_iter().all(|id| card_of(&[(3, None)], id)));
+}
+
+/// Does `change`, and wakes the readers if a dock or a bar shows that didn't.
+fn changing(change: impl FnOnce()) {
+    let was = dock_shown();
+    change();
+    if !was && dock_shown() {
+        wake_readers();
+    }
+}
+
 /// A top bar shows, or went away (for a full-screen window, or for good).
 pub fn set_bar_shown(bar: isize, shown: bool) {
+    changing(|| bar_shown(bar, shown));
+}
+
+fn bar_shown(bar: isize, shown: bool) {
     if let Ok(mut b) = BARS_SHOWN.lock() {
         b.retain(|&b| b != bar);
         if shown {
@@ -306,6 +428,10 @@ pub fn set_bar_shown(bar: isize, shown: bool) {
 }
 
 pub fn set_dock_shown(dock: isize, shown: bool) {
+    changing(|| dock_shows(dock, shown));
+}
+
+fn dock_shows(dock: isize, shown: bool) {
     if let Ok(mut s) = DOCKS_SEEN.lock() {
         if !s.contains(&dock) {
             s.push(dock);
@@ -916,8 +1042,7 @@ mod tests {
     #[test]
     fn a_widget_being_resized_counts_as_lately_resized() {
         mark_resizing();
-        assert!(resized_within(std::time::Duration::from_secs(1)));
-        assert!(!resized_within(std::time::Duration::ZERO));
+        assert!(resized_at().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1)));
     }
 
     #[test]
