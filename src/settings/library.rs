@@ -14,12 +14,20 @@ use windows::{
 };
 
 const LIMIT: u64 = 4 * 1024 * 1024;
+/// The setting that holds the private calendar links.
+const LINKS: &str = "calendar_links";
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn encode(cfg: &Config, profile: bool) -> io::Result<String> {
+/// `own`: the file stays on this PC (a backup), so it keeps the private calendar links too. A
+/// profile or an export may be handed to someone else, and anyone with such a link can read the
+/// calendar, so those leave them out.
+fn encode(cfg: &Config, profile: bool, own: bool) -> io::Result<String> {
     let mut settings = serde_json::to_value(cfg)?;
+    if !own {
+        settings.as_object_mut().unwrap().remove(LINKS);
+    }
     if profile {
         // A profile follows the desktop. Privacy, search, updates and taskbar ownership stay local.
         let mut keys = serde_json::to_value((&cfg.layout, &cfg.appearance, &cfg.widgets))?;
@@ -62,7 +70,7 @@ fn write(path: &Path, cfg: &Config, profile: bool) -> io::Result<()> {
             crate::lang::t("Choose a different file from the active configuration."),
         ));
     }
-    config::write_atomic(path, &encode(cfg, profile)?, true)
+    config::write_atomic(path, &encode(cfg, profile, false)?, true)
 }
 
 fn snapshot(dir: &Path, cfg: &Config) -> io::Result<PathBuf> {
@@ -72,7 +80,7 @@ fn snapshot(dir: &Path, cfg: &Config) -> io::Result<PathBuf> {
         "{:04}-{:02}-{:02} {:02}-{:02}-{:02}-{:03}",
         now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds
     );
-    let text = encode(cfg, false)?;
+    let text = encode(cfg, false, true)?;
     for n in 0..100 {
         let path = dir.join(format!("Dock {stamp}-{n:02}.json"));
         if !path.try_exists()? {
@@ -114,7 +122,11 @@ fn read(path: &Path, current: &Config, profile: bool) -> io::Result<Config> {
     {
         return Err(invalid(crate::lang::t("This file is missing required dock settings.")));
     }
-    let cfg: Config = serde_json::from_value(data.clone())?;
+    let mut cfg: Config = serde_json::from_value(data.clone())?;
+    // A file never takes this PC's calendar links away, and a profile never brings its own.
+    if profile || data.get(LINKS).is_none() {
+        cfg.widgets.calendar_links = current.widgets.calendar_links.clone();
+    }
     if cfg.pinned.len() > 512
         || cfg.recovered_pins.len() > 512
         || cfg.pinned.iter().any(|p| {
@@ -397,6 +409,35 @@ mod tests {
         unsafe {
             CoUninitialize();
         }
+    }
+    #[test]
+    fn calendar_links_stay_on_this_pc() {
+        let dir = std::env::temp_dir().join(format!("harbor-library-links-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let link = |name: &str| format!("https://calendar.example/{name}.ics");
+        let mut mine = Config::default();
+        mine.widgets.calendar_links = link("mine");
+        let mut here = Config::default();
+        here.widgets.calendar_links = link("here");
+        // A backup is this PC's own: it keeps them, and restoring brings them back.
+        let backup = snapshot(&dir, &mine).unwrap();
+        assert!(std::fs::read_to_string(&backup).unwrap().contains("mine.ics"));
+        assert_eq!(read(&backup, &here, false).unwrap().widgets.calendar_links, link("mine"));
+        // A profile or an export leaves them out, and reading one leaves this PC's alone.
+        let file = dir.join("Shared.json");
+        for profile in [true, false] {
+            write(&file, &mine, profile).unwrap();
+            assert!(!std::fs::read_to_string(&file).unwrap().contains(LINKS));
+            assert_eq!(read(&file, &here, profile).unwrap().widgets.calendar_links, link("here"));
+        }
+        // A profile saved by an older version still holds them: they're not taken from it.
+        std::fs::write(&file, encode(&mine, true, true).unwrap()).unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().contains("mine.ics"));
+        assert_eq!(read(&file, &here, true).unwrap().widgets.calendar_links, link("here"));
+        for path in [file, backup] {
+            std::fs::remove_file(path).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
     }
     #[test]
     fn backups_profiles_and_presets() {
