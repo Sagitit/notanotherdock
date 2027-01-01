@@ -20,6 +20,14 @@ pub(super) enum Page {
     Playing,
 }
 
+/// The name of the Wi-Fi network in use (empty: none).
+fn wifi_in_use() -> String {
+    match &live().network {
+        Network::Wifi(name) => name.clone(),
+        _ => String::new(),
+    }
+}
+
 /// The submenu a control opens, if it has one.
 pub(super) fn page_of(item: Item) -> Option<Page> {
     Some(match item {
@@ -434,10 +442,7 @@ impl Quick {
         sources::listen(tell_panel);
         match page {
             Page::Wifi => {
-                sources::look_for_networks(match &live().network {
-                    Network::Wifi(name) => name.clone(),
-                    _ => String::new(),
-                });
+                sources::look_for_networks(wifi_in_use());
             }
             Page::Bluetooth => sources::look_for_devices(),
             Page::Sound => sources::look_for_sound(),
@@ -746,7 +751,7 @@ impl Quick {
             At::Row(i) => {
                 let does = sub.rows.get(i)?.does.clone();
                 match does {
-                    Do::AllowLocation => sources::ask_for_location(),
+                    Do::AllowLocation => sources::ask_for_location(wifi_in_use()),
                     Do::Join { net, password: true } => return Some(Chosen::Password(net)),
                     Do::Join { net, password: false } => sources::join(net, None),
                     Do::Device(address, on) => sources::connect(address, on),

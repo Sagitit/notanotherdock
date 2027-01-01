@@ -3659,7 +3659,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         c.reshape();
                     }
                     c.draw();
-                    c.refresh_sub();
+                    // (A held level keeps its row; TIMER_POLL reads the list again once it's let go.)
+                    if c.sub.as_ref().is_some_and(|s| s.drag.is_none()) {
+                        c.refresh_sub();
+                    }
                 });
                 LRESULT(0)
             }

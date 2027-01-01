@@ -144,10 +144,13 @@ fn would_ask() -> bool {
     AppCapability::Create(&HSTRING::from("location")).and_then(|c| c.CheckAccess()).is_ok_and(|s| s == AppCapabilityAccessStatus::UserPromptRequired)
 }
 
-/// Brings up Windows' location question (the panel closes under it, as it was asked for).
-pub fn ask_for_location() {
-    apart(|| {
-        let _ = WiFiAdapter::RequestAccessAsync().and_then(|a| a.get());
+/// Brings up Windows' location question, and lists the networks once it's answered with yes (where
+/// the panel stays open under it). `connected`: the one in use.
+pub fn ask_for_location(connected: String) {
+    apart(move || {
+        if WiFiAdapter::RequestAccessAsync().and_then(|a| a.get()).is_ok_and(|a| a == WiFiAccessStatus::Allowed) {
+            look_for_networks(connected);
+        }
     });
 }
 
