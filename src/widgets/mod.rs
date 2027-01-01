@@ -283,6 +283,26 @@ pub(crate) fn sleep_for(left: Option<std::time::Duration>) -> std::time::Duratio
     left.map_or(LONGEST, |l| l.min(LONGEST))
 }
 
+/// A reader with no widgets left stops (true). One made at that very moment found it still
+/// `started` and left the reading to it: then it goes on, unless another has started since.
+pub(crate) fn reader_leaves(wanted: &std::sync::atomic::AtomicUsize, started: &std::sync::atomic::AtomicBool) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    started.store(false, SeqCst);
+    wanted.load(SeqCst) == 0 || started.swap(true, SeqCst)
+}
+
+#[test]
+fn a_reader_goes_on_for_a_widget_made_as_it_was_leaving() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    let (wanted, started) = (AtomicUsize::new(0), AtomicBool::new(true));
+    assert!(reader_leaves(&wanted, &started) && !started.load(SeqCst));
+    // It had seen none; then one was made, and didn't start a reader of its own.
+    started.store(true, SeqCst);
+    wanted.store(1, SeqCst);
+    assert!(!reader_leaves(&wanted, &started), "nobody would read for it");
+    assert!(started.load(SeqCst));
+}
+
 /// Has the readers that sleep for long look at once: something can be seen again, or the PC was
 /// asleep (Windows doesn't count that time in a wait, so it would go on for as long as was left).
 pub fn wake_readers() {

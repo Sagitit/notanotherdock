@@ -202,13 +202,12 @@ impl State {
 /// Fetches when the city or unit changed, every 15 minutes, and sooner after a failure. In between,
 /// and while nobody can see the weather, it sleeps.
 fn start() {
-    if STARTED.swap(true, Ordering::Relaxed) {
+    if STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
     let started = std::thread::Builder::new().name("weather".into()).spawn(|| {
         loop {
-            if WANTED.load(Ordering::Relaxed) == 0 {
-                STARTED.store(false, Ordering::Relaxed);
+            if WANTED.load(Ordering::SeqCst) == 0 && super::reader_leaves(&WANTED, &STARTED) {
                 return;
             }
             let seen = super::seen(WidgetId::Weather);
@@ -328,7 +327,7 @@ pub struct WeatherWidget {
 
 impl Default for WeatherWidget {
     fn default() -> Self {
-        WANTED.fetch_add(1, Ordering::Relaxed);
+        WANTED.fetch_add(1, Ordering::SeqCst);
         WeatherWidget { look: Look::default(), glass: false, engine: None, flow: Default::default() }
     }
 }

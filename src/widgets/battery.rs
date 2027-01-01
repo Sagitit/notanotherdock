@@ -337,12 +337,11 @@ static WANTED: AtomicUsize = AtomicUsize::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
 
 fn start() {
-    if STARTED.swap(true, Ordering::Relaxed) {
+    if STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
     std::thread::spawn(|| loop {
-        if WANTED.load(Ordering::Relaxed) == 0 {
-            STARTED.store(false, Ordering::Relaxed);
+        if WANTED.load(Ordering::SeqCst) == 0 && super::reader_leaves(&WANTED, &STARTED) {
             return;
         }
         if super::seen(WidgetId::Battery) {
@@ -389,7 +388,7 @@ pub struct BatteryWidget {
 
 impl Default for BatteryWidget {
     fn default() -> Self {
-        WANTED.fetch_add(1, Ordering::Relaxed);
+        WANTED.fetch_add(1, Ordering::SeqCst);
         BatteryWidget { devices: None, shown: 0, first: 0, scrolls: false, restored: false, flow: Default::default(), drawn_first: 0, slosh: Default::default(), liquid: false, motion: false, lively: false, quick: false, born: std::time::Instant::now(), charging: Vec::new() }
     }
 }

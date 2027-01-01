@@ -225,14 +225,13 @@ impl Turns {
 /// Fetches when it's due and moves the quotes on when it's their turn. In between, and while nobody
 /// can see them, it sleeps.
 fn start() {
-    if STARTED.swap(true, Ordering::Relaxed) {
+    if STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
     let started = std::thread::Builder::new().name("stocks".into()).spawn(|| {
         let mut turns = Turns { since: Instant::now(), hovered: false };
         loop {
-            if WANTED.load(Ordering::Relaxed) == 0 {
-                STARTED.store(false, Ordering::Relaxed);
+            if WANTED.load(Ordering::SeqCst) == 0 && super::reader_leaves(&WANTED, &STARTED) {
                 return;
             }
             let seen = super::seen(WidgetId::Stocks);
@@ -336,7 +335,7 @@ pub struct StocksWidget {
 
 impl Default for StocksWidget {
     fn default() -> Self {
-        WANTED.fetch_add(1, Ordering::Relaxed);
+        WANTED.fetch_add(1, Ordering::SeqCst);
         StocksWidget { quotes: Vec::new(), stale: false, offline: false, want: 0, shown: Vec::new(), turn: 0, flow: Default::default(), drawn_first: 0, hidden: false }
     }
 }
