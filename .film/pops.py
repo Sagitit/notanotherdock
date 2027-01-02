@@ -90,9 +90,9 @@ while($l=[Console]::In.ReadLine()){$x=New-Object Windows.Data.Xml.Dom.XmlDocumen
         p = start("acrylic-dark", on); time.sleep(14); print("own_popups", on, "cpu % of a core at rest", cpu(p, 8), flush=True)
         if on:
             for i in range(1, 6):
-                said = send(i); ms = until(pops); print(said, "popped up after ms", ms, flush=True)
+                n = len(pops()); said = send(i); ms = until(lambda: len(pops()) > n); print(said, "popped up after ms", ms, flush=True)
                 if i == 1: time.sleep(.7); put("real", ImageGrab.grab((1400, 640, 1920, 1080)))
-                time.sleep(1)
+                until(lambda: not pops(), 9); time.sleep(.13 * i)
             m = []; t = time.time()
             while time.time() - t < 6:
                 v = os.stat(wal).st_mtime if os.path.exists(wal) else None
