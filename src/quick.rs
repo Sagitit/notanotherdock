@@ -1514,7 +1514,12 @@ impl Quick {
     }
 
     fn layout_from(&mut self, old: Option<RECT>) -> bool {
-        self.soft = crate::settings::soft_look();
+        let soft = crate::settings::soft_look();
+        if soft != self.soft {
+            // (A submenu is measured for the look it was opened in.)
+            self.sub = None;
+        }
+        self.soft = soft;
         self.sliders = self.wanted_sliders();
         unsafe {
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };

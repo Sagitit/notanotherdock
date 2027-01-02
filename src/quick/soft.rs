@@ -725,28 +725,38 @@ impl Pen<'_> {
 
     /// One of Windows' own signs, in the middle of `r`.
     pub(super) fn glyph(&self, sign: &str, r: D2D_RECT_F, size: f32, c: D2D1_COLOR_F) -> Result<()> {
-        self.set(sign, r, w!("Segoe Fluent Icons"), Type { size, bold: false, centred: true }, DWRITE_TEXT_ALIGNMENT_CENTER, false, c)
+        self.set(sign, r, true, Type { size, bold: false, centred: true }, DWRITE_TEXT_ALIGNMENT_CENTER, false, c)
     }
 
     /// Words that end at the right of `r`.
     pub(super) fn ending(&self, t: &str, r: D2D_RECT_F, look: Type, c: D2D1_COLOR_F) -> Result<()> {
-        self.set(t, r, w!("Segoe UI Variable Text"), look, DWRITE_TEXT_ALIGNMENT_TRAILING, false, c)
+        self.set(t, r, false, look, DWRITE_TEXT_ALIGNMENT_TRAILING, false, c)
     }
 
     /// Words from the top of `r` on, on as many lines as they need.
     pub(super) fn passage(&self, t: &str, r: D2D_RECT_F, look: Type, c: D2D1_COLOR_F) -> Result<()> {
-        self.set(t, r, w!("Segoe UI Variable Text"), look, DWRITE_TEXT_ALIGNMENT_LEADING, true, c)
+        self.set(t, r, false, look, DWRITE_TEXT_ALIGNMENT_LEADING, true, c)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn set(&self, t: &str, r: D2D_RECT_F, font: PCWSTR, look: Type, align: DWRITE_TEXT_ALIGNMENT, lines: bool, c: D2D1_COLOR_F) -> Result<()> {
+    fn set(&self, t: &str, r: D2D_RECT_F, sign: bool, look: Type, align: DWRITE_TEXT_ALIGNMENT, lines: bool, c: D2D1_COLOR_F) -> Result<()> {
         unsafe {
-            let fmt = self.write.text_format(font, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, look.size * self.s, crate::lang::locale())?;
+            let weight = if look.bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
+            let font = if sign { w!("Segoe Fluent Icons") } else { w!("Segoe UI Variable Text") };
+            let fmt = self.write.text_format(font, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, look.size * self.s, crate::lang::locale())?;
             fmt.SetTextAlignment(align)?;
             fmt.SetParagraphAlignment(if lines { DWRITE_PARAGRAPH_ALIGNMENT_NEAR } else { DWRITE_PARAGRAPH_ALIGNMENT_CENTER })?;
             fmt.SetWordWrapping(if lines { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP })?;
+            // (Words too long for their place end in dots. A sign is never cut: it may fill its own exactly.)
+            let mut how = D2D1_DRAW_TEXT_OPTIONS_NONE;
+            if !sign {
+                let cut = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
+                let dots = self.write.CreateEllipsisTrimmingSign(&fmt)?;
+                fmt.SetTrimming(&cut, &dots)?;
+                how = D2D1_DRAW_TEXT_OPTIONS_CLIP;
+            }
             let wide: Vec<u16> = t.encode_utf16().collect();
-            self.ctx.say(&wide, &fmt, &r, &self.brush(c)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            self.ctx.say(&wide, &fmt, &r, &self.brush(c)?, how, DWRITE_MEASURING_MODE_NATURAL);
         }
         Ok(())
     }
@@ -778,19 +788,7 @@ impl Pen<'_> {
         if !seen(self.within, &r, 2.0) {
             return Ok(());
         }
-        unsafe {
-            let weight = if look.bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
-            let fmt = self.write.text_format(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, look.size * self.s, crate::lang::locale())?;
-            fmt.SetTextAlignment(if look.centred { DWRITE_TEXT_ALIGNMENT_CENTER } else { DWRITE_TEXT_ALIGNMENT_LEADING })?;
-            fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-            fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            let cut = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
-            let sign = self.write.CreateEllipsisTrimmingSign(&fmt)?;
-            fmt.SetTrimming(&cut, &sign)?;
-            let wide: Vec<u16> = t.encode_utf16().collect();
-            self.ctx.say(&wide, &fmt, &r, &self.brush(c)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-        }
-        Ok(())
+        self.set(t, r, false, look, if look.centred { DWRITE_TEXT_ALIGNMENT_CENTER } else { DWRITE_TEXT_ALIGNMENT_LEADING }, false, c)
     }
 }
 

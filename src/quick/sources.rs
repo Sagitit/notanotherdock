@@ -332,7 +332,9 @@ fn paired() -> Result<Vec<Paired>> {
         if out.iter().any(|p| p.address == address) {
             continue;
         }
-        out.push(Paired { address, name: d.Name()?.to_string(), connected: d.ConnectionStatus()? == BluetoothConnectionStatus::Connected, percent: crate::widgets::bluetooth::level(&levels, address), audio: false, phone: false });
+        // (Kind 1 of how it says it looks: a phone.)
+        let phone = d.Appearance().and_then(|a| a.Category()).is_ok_and(|kind| kind == 1);
+        out.push(Paired { address, name: d.Name()?.to_string(), connected: d.ConnectionStatus()? == BluetoothConnectionStatus::Connected, percent: crate::widgets::bluetooth::level(&levels, address), audio: false, phone });
     }
     out.retain(|p| !p.name.is_empty());
     out.sort_by(|a, b| (b.connected, &a.name).cmp(&(a.connected, &b.name)));
@@ -425,6 +427,21 @@ fn sessions() -> Result<Vec<(u32, ISimpleAudioVolume)>> {
     }
 }
 
+/// A program's icon, read once: each look at the sound is on a thread of its own, which forgets.
+fn icon_of(exe: &str) -> Option<Icon> {
+    static ICONS: Mutex<Vec<(String, Icon)>> = Mutex::new(Vec::new());
+    if let Some(had) = ICONS.lock().ok()?.iter().find(|i| i.0 == exe) {
+        return Some(had.1.clone());
+    }
+    let icon = std::sync::Arc::new(crate::apps::load_icon(exe, 32)?);
+    let mut all = ICONS.lock().ok()?;
+    if all.len() >= 32 {
+        all.remove(0);
+    }
+    all.push((exe.to_string(), icon.clone()));
+    Some(icon)
+}
+
 fn read_apps() -> Vec<AppVolume> {
     let mut out: Vec<AppVolume> = Vec::new();
     for (pid, volume) in sessions().unwrap_or_default() {
@@ -437,7 +454,7 @@ fn read_apps() -> Vec<AppVolume> {
             continue;
         }
         let level = unsafe { volume.GetMasterVolume() }.unwrap_or(1.0);
-        let icon = crate::apps::load_icon(&exe, 32).map(std::sync::Arc::new);
+        let icon = icon_of(&exe);
         out.push(AppVolume { pid, name, level, icon });
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
