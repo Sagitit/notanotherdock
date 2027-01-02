@@ -99,11 +99,16 @@ struct Asked {
     remove: Vec<u32>,
     /// The window to tell when the list has changed, and the message for it.
     tell: Option<(isize, u32)>,
+    /// The same for the dock's own pop-ups, while they're on: they need news soon, and icons.
+    popups: Option<(isize, u32)>,
     /// A background read isn't due before this.
     rest_until: Option<Instant>,
+    /// Nor one for something that has just come before this: where a read takes seconds, Windows
+    /// gets as long a rest from it.
+    news_from: Option<Instant>,
 }
 
-static ASKED: Mutex<Asked> = Mutex::new(Asked { read: false, afresh: false, icons: false, remove: Vec::new(), tell: None, rest_until: None });
+static ASKED: Mutex<Asked> = Mutex::new(Asked { read: false, afresh: false, icons: false, remove: Vec::new(), tell: None, popups: None, rest_until: None, news_from: None });
 static WAKE: Condvar = Condvar::new();
 
 /// How long to leave Windows alone after a read that took this long: as long again, so new
@@ -139,7 +144,7 @@ fn work() {
             let remove = std::mem::take(&mut asked.remove);
             if remove.is_empty() {
                 asked.read = false;
-                (remove, std::mem::take(&mut asked.afresh), asked.icons)
+                (remove, std::mem::take(&mut asked.afresh), asked.icons || asked.popups.is_some())
             } else {
                 (remove, false, false)
             }
@@ -160,6 +165,7 @@ fn work() {
         // No second one is lined up by the docks while this one runs.
         if let Ok(mut asked) = ASKED.lock() {
             asked.rest_until = Some(started + Duration::from_secs(3600));
+            asked.news_from = asked.rest_until;
         }
         if afresh {
             before.clear();
@@ -168,6 +174,7 @@ fn work() {
         let took = started.elapsed();
         if let Ok(mut asked) = ASKED.lock() {
             asked.rest_until = Some(Instant::now() + rest_after(took));
+            asked.news_from = Some(Instant::now() + took);
         }
         if took.as_secs() >= 5 && !std::mem::replace(&mut slow_told, true) {
             crate::health::log(&format!("Windows took {} s to list its notifications", took.as_secs()));
@@ -211,8 +218,8 @@ fn publish(notes: Option<Vec<Note>>) {
     let changed = latest.take_in(notes);
     COUNT.store(latest.count(), Ordering::Relaxed);
     drop(latest);
-    let tell = ASKED.lock().ok().and_then(|a| a.tell);
-    if changed && let Some((window, message)) = tell {
+    let tell = ASKED.lock().map_or([None; 2], |a| [a.tell, a.popups]);
+    for (window, message) in tell.into_iter().flatten().filter(|_| changed) {
         unsafe { let _ = PostMessageW(HWND(window as *mut _), message, WPARAM(0), LPARAM(0)); }
     }
 }
@@ -354,6 +361,44 @@ pub fn fetch(hwnd: HWND, msg: u32, icons: bool) {
     ask(|a| (a.read, a.afresh, a.icons, a.tell) = (true, true, icons, Some((hwnd.0 as isize, msg))));
 }
 
+/// From now on `msg` is posted to `hwnd` too whenever the list has changed, for the dock's own
+/// pop-ups (None: they're off).
+pub fn tell_popups(to: Option<(HWND, u32)>) {
+    ask(|a| (a.popups, a.rest_until) = (to.map(|(hwnd, msg)| (hwnd.0 as isize, msg)), a.rest_until.filter(|_| to.is_none())));
+}
+
+/// When Windows last wrote in its record of notifications. It's only ever asked for that time: a
+/// look costs next to nothing, while having the list handed over takes some PCs seconds.
+fn last_written() -> Option<std::time::SystemTime> {
+    static FILE: std::sync::LazyLock<Option<std::path::PathBuf>> = std::sync::LazyLock::new(|| {
+        Some(std::path::Path::new(&std::env::var_os("LOCALAPPDATA")?).join(r"Microsoft\Windows\Notifications\wpndatabase.db-wal"))
+    });
+    // (Asked of the open file: the folder's own list of times lags behind.)
+    use std::os::windows::fs::OpenOptionsExt;
+    const READ_ATTRIBUTES: u32 = 0x80;
+    std::fs::OpenOptions::new().access_mode(READ_ATTRIBUTES).open(FILE.as_ref()?).ok()?.metadata().ok()?.modified().ok()
+}
+
+/// Reads the notifications again if Windows has just noted something down, or as [`recount`] does.
+/// For the dock's own pop-ups, which are to come soon after the notification does. `seen`: what
+/// the last look found.
+pub fn look_for_new(seen: &mut Option<std::time::SystemTime>) {
+    let now = last_written();
+    if now.is_none() || now == *seen {
+        return recount();
+    }
+    ask(|a| if a.news_from.is_none_or(|t| Instant::now() >= t) {
+        *seen = now;
+        a.read = true;
+    });
+}
+
+/// The time now, as notifications have it.
+pub fn now() -> i64 {
+    let now = unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
+    ((now.dwHighDateTime as i64) << 32) | now.dwLowDateTime as i64
+}
+
 /// The list as last read and its version, if that isn't the version `seen`. None inside: Windows
 /// doesn't allow reading them.
 pub fn newer(seen: usize) -> Option<(usize, Option<Vec<Note>>)> {
@@ -443,8 +488,7 @@ pub fn ago(note: &Note) -> String {
     if note.time == 0 {
         return note.when.clone();
     }
-    let now = unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
-    let now = ((now.dwHighDateTime as i64) << 32) | now.dwLowDateTime as i64;
+    let now = now();
     let days = local_day(now).zip(local_day(note.time)).map_or((now - note.time) / DAY, |(now, then)| now - then);
     short_ago((now - note.time) / 600_000_000, days).unwrap_or_else(|| when(note.time))
 }

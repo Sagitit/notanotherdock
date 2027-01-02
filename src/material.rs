@@ -49,7 +49,7 @@ impl Part {
             "HarborDockMenu" => Part::Menu,
             "HarborDockSearch" => Part::Search,
             "HarborDockQuickSettings" => Part::ControlCenter,
-            "HarborDockCalendar" => Part::NotificationCenter,
+            "HarborDockCalendar" | "HarborDockPopup" => Part::NotificationCenter,
             "HarborDockTopBar" => Part::TopBar,
             "HarborDockDesktopWidget" => Part::Desktop,
             _ => Part::Panel,

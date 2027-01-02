@@ -712,6 +712,8 @@ Use original tray menus	استخدام قوائم علبة النظام الأص
 Show all commands and submenus provided by each app. Turn off for glass menus.	إظهار كل أوامر كل تطبيق وقوائمه الفرعية. أوقفه لقوائم زجاجية.
 Show seconds	إظهار الثواني
 The clock shows seconds too	تعرض الساعة الثواني أيضًا
+Notification pop-ups from the dock	إشعارات منبثقة من الشريط
+New notifications pop up in the dock's own look. Turn on Do not disturb in Windows so each one shows only once.	تظهر الإشعارات الجديدة بمظهر الشريط نفسه. فعّل «عدم الإزعاج» في Windows كي يظهر كل إشعار مرة واحدة فقط.
 Show keyboard language	إظهار لغة لوحة المفاتيح
 Next to the clock, when Windows has two or more. Click it to switch.	بجانب الساعة، عند وجود لغتين أو أكثر. انقر للتبديل.
 Stack network, sound and battery	تكديس الشبكة والصوت والبطارية

@@ -4702,6 +4702,12 @@ impl Dock {
         }
     }
 
+    /// Its display, and where its glass is there (None while it's away).
+    pub fn spot(&self) -> (RECT, Option<RECT>) {
+        let v = &self.visibility;
+        (self.monitor, (!v.hidden && !v.tucked).then(|| self.glass_rect()))
+    }
+
     /// Whether `pt` (screen pixels) is on this dock's display.
     pub fn on_display(&self, pt: POINT) -> bool {
         let r = self.monitor;

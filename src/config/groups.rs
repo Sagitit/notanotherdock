@@ -373,6 +373,8 @@ pub struct StatusConfig {
     /// (bigger) instead of side by side in one row.
     pub stack_status_icons: bool,
     pub native_tray_menus: bool,
+    /// The dock shows new notifications itself (Windows' own stay on unless "Do not disturb" is).
+    pub own_popups: bool,
     /// What Quick Settings shows: brightness sliders (for every display, or only the one it
     /// opens on), the volume and microphone sliders, the buttons for choosing the speakers and
     /// microphone, and the battery.
@@ -392,6 +394,7 @@ impl Default for StatusConfig {
             keyboard_language: true,
             stack_status_icons: true,
             native_tray_menus: false,
+            own_popups: false,
             qs_brightness: true,
             qs_brightness_all: true,
             qs_volume: true,

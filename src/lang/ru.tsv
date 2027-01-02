@@ -712,6 +712,8 @@ Use original tray menus	Исходные меню значков
 Show all commands and submenus provided by each app. Turn off for glass menus.	Все команды и подменю приложения. Выключите для стеклянных меню.
 Show seconds	Показывать секунды
 The clock shows seconds too	Часы показывают и секунды
+Notification pop-ups from the dock	Всплывающие уведомления дока
+New notifications pop up in the dock's own look. Turn on Do not disturb in Windows so each one shows only once.	Новые уведомления появляются в стиле дока. Включите в Windows режим «Не беспокоить», чтобы каждое показывалось только один раз.
 Show keyboard language	Показывать язык клавиатуры
 Next to the clock, when Windows has two or more. Click it to switch.	Рядом с часами, если языков два и более. Нажмите для смены.
 Stack network, sound and battery	Сеть, звук и батарея столбиком

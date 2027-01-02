@@ -712,6 +712,8 @@ Use original tray menus	使用原始托盘菜单
 Show all commands and submenus provided by each app. Turn off for glass menus.	显示各应用提供的全部命令和子菜单。关闭则使用玻璃菜单。
 Show seconds	显示秒
 The clock shows seconds too	时钟同时显示秒数
+Notification pop-ups from the dock	程序坞通知弹窗
+New notifications pop up in the dock's own look. Turn on Do not disturb in Windows so each one shows only once.	新通知以程序坞自己的外观弹出。请在 Windows 中打开“请勿打扰”，以免每条通知显示两次。
 Show keyboard language	显示键盘语言
 Next to the clock, when Windows has two or more. Click it to switch.	有两种或更多语言时显示在时钟旁。单击切换。
 Stack network, sound and battery	纵向堆叠网络、声音和电池

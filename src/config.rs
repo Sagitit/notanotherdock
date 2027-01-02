@@ -962,6 +962,8 @@ SETTINGS
   native_tray_menus  Keep apps' original tray commands and submenus instead of glass menus
                      (default false).
   clock_seconds      true/false (default false): show seconds in the clock.
+  own_popups         true/false (default false): the dock shows new notifications itself, in its
+                     own look. Turn on "Do not disturb" in Windows, or each one shows twice.
   keyboard_language  true/false (default true): with two or more keyboard languages, show the
                      one in use next to the clock. Click it to switch.
   stack_status_icons true/false (default true): on a side dock, stack the network, sound and

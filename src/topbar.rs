@@ -651,6 +651,11 @@ pub fn widget_spot(mon: RECT) -> Option<POINT> {
     })
 }
 
+/// Where the bar on the screen `mon` ends, while it shows (screen pixels).
+pub fn foot(mon: RECT) -> Option<i32> {
+    BARS.with(|b| b.try_borrow().ok()?.iter().find(|b| b.monitor == mon && unsafe { IsWindowVisible(b.hwnd) }.as_bool()).map(|b| b.monitor.top + b.size.1))
+}
+
 /// `r`, on screen, is a spot on one of the bars.
 pub fn holds(r: RECT) -> bool {
     let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);

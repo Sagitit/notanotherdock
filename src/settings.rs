@@ -1564,6 +1564,7 @@ impl View<'_> {
             "keyboard_language" => c.status.keyboard_language,
             "stack_status_icons" => c.status.stack_status_icons,
             "native_tray_menus" => c.status.native_tray_menus,
+            "own_popups" => c.status.own_popups,
             "now_playing" => c.widgets.now_playing,
             "now_playing_art" => c.widgets.now_playing_art,
             "now_playing_controls" => c.widgets.now_playing_controls,
@@ -1884,6 +1885,7 @@ impl Settings {
             "keyboard_language" => c.status.keyboard_language = v,
             "stack_status_icons" => c.status.stack_status_icons = v,
             "native_tray_menus" => c.status.native_tray_menus = v,
+            "own_popups" => c.status.own_popups = v,
             "now_playing" => c.widgets.now_playing = v,
             "now_playing_art" => c.widgets.now_playing_art = v,
             "now_playing_controls" => c.widgets.now_playing_controls = v,
@@ -2220,6 +2222,7 @@ impl Settings {
                 c.status.stack_status_icons = d.status.stack_status_icons;
                 c.status.keyboard_language = d.status.keyboard_language;
                 c.status.native_tray_menus = d.status.native_tray_menus;
+                c.status.own_popups = d.status.own_popups;
                 c.labels.show_status_labels=d.labels.show_status_labels;
                 c.labels.tip_delay_ms = d.labels.tip_delay_ms;
                 c.behavior.hide_taskbar = d.behavior.hide_taskbar;
@@ -5343,7 +5346,7 @@ mod tests {
         "search_apps", "search_app_icons", "search_mode", "search_index", "search_catalog", "search_settings", "search_files", "search_contents", "search_work", "search_sync_folder", "search_limit", "search_shortcut",
         "language",
         "auto_hide", "smart_hide", "auto_hide_delay_ms", "hide_in_fullscreen", "show_running_apps", "drag_to_pin", "recycle_bin",
-        "window_previews", "memory_only_previews", "preview_title_size", "preview_title_bold", "end_task", "startup", "startup_mode", "startup_tips", "oled_care", "status_area", "clock_seconds", "clock_city_0", "clock_city_1", "clock_city_2", "clock_city_3", "clock_search", "clock_small", "keyboard_language", "stack_status_icons", "native_tray_menus",
+        "window_previews", "memory_only_previews", "preview_title_size", "preview_title_bold", "end_task", "startup", "startup_mode", "startup_tips", "oled_care", "status_area", "clock_seconds", "clock_city_0", "clock_city_1", "clock_city_2", "clock_city_3", "clock_search", "clock_small", "keyboard_language", "stack_status_icons", "native_tray_menus", "own_popups",
         "tip_delay_ms", "hide_taskbar", "tips", "magic_lamp", "lamp_style", "bounce_on_launch", "reduce_motion", "anim_speed", "animation_ms", "popup_speed", "lamp_speed",
         "preview_speed", "display", "only_this_display_apps", "qs_brightness", "qs_brightness_all", "qs_volume", "qs_mic", "qs_devices", "qs_battery", "qs_tips",
         "widget_style", "liquid_widgets", "now_playing", "now_playing_art", "now_playing_app_icon", "now_playing_controls", "now_playing_bar", "now_playing_volume", "now_playing_paused", "bar:music", "weather",

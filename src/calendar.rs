@@ -316,6 +316,8 @@ pub(crate) fn theme_changed() {
     });
 }
 
+pub use soft::card_tint;
+
 /// Something a widget shows changed.
 pub fn refresh() {
     with(|c| if c.open { c.refresh() });

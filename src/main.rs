@@ -34,6 +34,7 @@ mod install_ui;
 mod update;
 mod preview;
 mod minanim;
+mod popups;
 mod premin;
 mod media;
 mod net;
@@ -896,6 +897,7 @@ extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     for_each_dock(|d| d.theme_changed());
                     quick::theme_changed();
                     calendar::theme_changed();
+                    popups::theme_changed();
                     overflow::theme_changed();
                     menu::theme_changed();
                     search::theme_changed();
@@ -1331,6 +1333,7 @@ fn language_changed() {
     topbar::widgets_changed();
     quick::theme_changed();
     calendar::theme_changed();
+    popups::theme_changed();
     overflow::theme_changed();
     menu::theme_changed();
     search::theme_changed();
@@ -1387,12 +1390,29 @@ fn sync_configured_docks(cfg: &config::Config) {
     });
     topbar::sync(&engine, cfg, &wanted);
     calendar::desktop::sync(&engine, cfg);
+    popups::configure(&engine, cfg.status.own_popups);
 }
 
 /// The app window `w` belongs to, if the dock shows it: its name, whether it's kept in the dock,
 /// and its windows.
 pub fn app_on_dock(w: HWND) -> Option<(String, bool, Vec<HWND>)> {
     DOCKS.with(|d| d.try_borrow().ok()?.iter().find_map(|d| d.app_of(w)))
+}
+
+/// The display the dock's notification pop-ups belong on (the main one, if it has a dock), the part
+/// of it free for windows, and where the dock is there. None while the docks are busy.
+pub fn popup_room() -> Option<(RECT, RECT, Option<RECT>)> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
+    DOCKS.with(|d| {
+        let docks = d.try_borrow().ok()?;
+        let room = |d: &Dock| {
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            unsafe { GetMonitorInfoW(d.hmon, &mut mi) }.as_bool().then(|| (mi.dwFlags & windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY != 0, mi.rcWork, d.spot()))
+        };
+        let all: Vec<_> = docks.iter().filter_map(room).collect();
+        let (_, work, (monitor, dock)) = *all.iter().find(|r| r.0).or(all.first())?;
+        Some((monitor, work, dock))
+    })
 }
 
 /// Opens another window of the app `w` belongs to, as its dock icon's menu does. False if the dock

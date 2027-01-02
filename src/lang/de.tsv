@@ -712,6 +712,8 @@ Use original tray menus	Originale Infobereichsmenüs verwenden
 Show all commands and submenus provided by each app. Turn off for glass menus.	Alle Befehle und Untermenüs jeder App zeigen. Für Glasmenüs ausschalten.
 Show seconds	Sekunden anzeigen
 The clock shows seconds too	Die Uhr zeigt auch Sekunden
+Notification pop-ups from the dock	Benachrichtigungs-Popups vom Dock
+New notifications pop up in the dock's own look. Turn on Do not disturb in Windows so each one shows only once.	Neue Benachrichtigungen erscheinen im Stil des Docks. Schalte in Windows „Bitte nicht stören“ ein, damit jede nur einmal erscheint.
 Show keyboard language	Tastatursprache anzeigen
 Next to the clock, when Windows has two or more. Click it to switch.	Neben der Uhr, ab zwei Sprachen. Zum Wechseln klicken.
 Stack network, sound and battery	Netzwerk, Sound und Akku stapeln

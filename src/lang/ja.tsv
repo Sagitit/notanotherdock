@@ -712,6 +712,8 @@ Use original tray menus	元のトレイ メニューを使う
 Show all commands and submenus provided by each app. Turn off for glass menus.	各アプリのすべての項目を表示。ガラス風メニューにするにはオフ。
 Show seconds	秒を表示
 The clock shows seconds too	時計に秒も表示します
+Notification pop-ups from the dock	Dock の通知ポップアップ
+New notifications pop up in the dock's own look. Turn on Do not disturb in Windows so each one shows only once.	新しい通知を Dock のデザインで表示します。二重に表示されないように、Windows の「応答不可」をオンにしてください。
 Show keyboard language	キーボードの言語を表示
 Next to the clock, when Windows has two or more. Click it to switch.	2 つ以上あるとき時計の横に表示。クリックで切り替え。
 Stack network, sound and battery	ネットワーク、音量、電池を縦に並べる

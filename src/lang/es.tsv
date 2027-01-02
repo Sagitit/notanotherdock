@@ -712,6 +712,8 @@ Use original tray menus	Usar los menús originales de la bandeja
 Show all commands and submenus provided by each app. Turn off for glass menus.	Muestra todos los comandos y submenús de cada app. Desactívalo para menús de cristal.
 Show seconds	Mostrar segundos
 The clock shows seconds too	El reloj muestra también los segundos
+Notification pop-ups from the dock	Avisos emergentes del dock
+New notifications pop up in the dock's own look. Turn on Do not disturb in Windows so each one shows only once.	Las notificaciones nuevas aparecen con el aspecto del dock. Activa No molestar en Windows para que cada una aparezca solo una vez.
 Show keyboard language	Mostrar el idioma del teclado
 Next to the clock, when Windows has two or more. Click it to switch.	Junto al reloj, si hay dos o más. Haz clic para cambiar.
 Stack network, sound and battery	Apilar red, sonido y batería

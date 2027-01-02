@@ -496,6 +496,7 @@ impl View<'_> {
                     rows: vec![
                         row("status_area", "\u{E823}", crate::lang::t("Show clock and tray icons"), crate::lang::t("Time, date, tray icons, network, sound and battery at the right end of the dock"), Toggle),
                         row("native_tray_menus", "\u{E8FD}", crate::lang::t("Use original tray menus"), crate::lang::t("Show all commands and submenus provided by each app. Turn off for glass menus."), Toggle),
+                        row("own_popups", "\u{EA8F}", crate::lang::t("Notification pop-ups from the dock"), crate::lang::t("New notifications pop up in the dock's own look. Turn on Do not disturb in Windows so each one shows only once."), Toggle),
                         row("clock_seconds", "\u{E916}", crate::lang::t("Show seconds"), crate::lang::t("The clock shows seconds too"), Toggle),
                         row("keyboard_language", "\u{F2B7}", crate::lang::t("Show keyboard language"), crate::lang::t("Next to the clock, when Windows has two or more. Click it to switch."), Toggle),
                         row("stack_status_icons", "\u{E8A9}", crate::lang::t("Stack network, sound and battery"), crate::lang::t("On a side dock, one above the other and bigger, instead of side by side"), Toggle),

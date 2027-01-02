@@ -50,7 +50,7 @@ fn hex(c: u32, a: f32) -> D2D1_COLOR_F {
 }
 
 /// The tint of a card of glass that's read on.
-pub(super) fn card_tint(dark: bool) -> Color {
+pub fn card_tint(dark: bool) -> Color {
     if dark { Color { A: 150, R: 38, G: 38, B: 42 } } else { Color { A: 166, R: 255, G: 255, B: 255 } }
 }
 
