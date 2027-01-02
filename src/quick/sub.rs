@@ -1,6 +1,6 @@
 //! The submenus: what a control holds, shown inside Quick Settings. With liquid glass the
 //! control grows into a card of its own as the others go; in the Windows look the panel keeps
-//! its place and the submenu slides in over it, with a back arrow.
+//! its place and the submenu slides in over it, with a back arrow (drawn in win_sub.rs).
 
 use super::soft::{NAME, Pen, Type};
 use super::sources;
@@ -93,11 +93,18 @@ pub(super) struct Row {
     pub does: Do,
     /// Choosing it goes to a page of Windows' own.
     pub away: bool,
+    /// The Windows looks' sign, where `symbol` doesn't say enough, and an app's own icon.
+    pub glyph: Option<&'static str>,
+    pub icon: Option<sources::Icon>,
+    /// How well a network is heard, where only its sign shows it.
+    pub bars: Option<u8>,
+    /// A heading with a line over it (the Windows looks).
+    pub line: bool,
 }
 
 impl Row {
     fn new(look: Look, name: impl Into<String>) -> Row {
-        Row { look, symbol: None, name: name.into(), detail: String::new(), on: false, does: Do::Nothing, away: false }
+        Row { look, symbol: None, name: name.into(), detail: String::new(), on: false, does: Do::Nothing, away: false, glyph: None, icon: None, bars: None, line: false }
     }
 
     fn section(name: &str) -> Row {
@@ -116,8 +123,8 @@ impl Row {
         Row { symbol: Some(symbol), does, ..Row::new(Look::Level(level.clamp(0.0, 1.0)), name) }
     }
 
-    fn switch(name: &str, on: bool, does: Do) -> Row {
-        Row { on, does, ..Row::new(Look::Switch, name) }
+    fn switch(symbol: Symbol, name: &str, on: bool, does: Do) -> Row {
+        Row { symbol: Some(symbol), on, does, ..Row::new(Look::Switch, name) }
     }
 
     /// A page of Windows' own, for what an app can't do itself.
@@ -136,15 +143,18 @@ impl Row {
     }
 
     /// How tall it is (DIPs).
-    fn height(&self) -> f32 {
+    fn height(&self, soft: bool) -> f32 {
+        if !soft {
+            return win_sub::height(self);
+        }
         match self.look {
             Look::Section => 26.0,
             Look::Item if self.detail.is_empty() => 36.0,
             Look::Item => 44.0,
             Look::Switch => 40.0,
-            // (A level with a name over it.)
-            Look::Level(_) if self.name.is_empty() => 34.0,
-            Look::Level(_) => 34.0,
+            Look::Level(_) if self.name.is_empty() || self.does == Do::Seek => 34.0,
+            // (Its name over it, clear of the line.)
+            Look::Level(_) => 44.0,
             Look::Media { .. } => 48.0,
             Look::Note => 40.0,
         }
@@ -165,6 +175,8 @@ const SUB: u32 = 4;
 pub(super) enum At {
     Back,
     Switch,
+    /// Looks for networks again (the Windows looks).
+    Again,
     Row(usize),
     Media(usize),
     Foot,
@@ -173,8 +185,12 @@ pub(super) enum At {
 pub(super) struct Sub {
     pub page: Page,
     pub rows: Vec<Row>,
+    /// The look it's in: liquid glass, or Windows'.
+    soft: bool,
+    /// How wide the link along the bottom is set (pixels).
+    foot: f32,
     /// The heading's switch, if it has one.
-    switch: Option<bool>,
+    pub switch: Option<bool>,
     /// The control it came from (window pixels, as drawn), and how round that is.
     from: D2D_RECT_F,
     round: f32,
@@ -183,22 +199,24 @@ pub(super) struct Sub {
     anim: Option<(Instant, f32)>,
     closing: bool,
     /// How far down the list is scrolled (DIPs).
-    scroll: f32,
+    pub scroll: f32,
+    /// When the wheel last scrolled it.
+    scrolled: Option<Instant>,
     pub hover: Option<At>,
     /// The level being dragged.
     pub drag: Option<usize>,
     /// How far the mouse wheel and keys may scroll (DIPs), as last drawn.
-    beyond: f32,
+    pub beyond: f32,
 }
 
 impl Sub {
     fn body(&self) -> f32 {
-        self.rows.iter().map(Row::height).sum()
+        self.rows.iter().map(|r| r.height(self.soft)).sum::<f32>() + if self.soft { 0.0 } else { win_sub::INSET }
     }
 
     /// How tall the whole submenu wants to be (DIPs).
     pub fn height(&self) -> f32 {
-        HEAD + self.body().min(BODY) + FOOT + PAD
+        if self.soft { HEAD + self.body().min(BODY) + FOOT + PAD } else { win_sub::HEAD + self.body().min(win_sub::BODY) + win_sub::FOOT }
     }
 
     fn eased(&self, soft: bool) -> f32 {
@@ -206,12 +224,18 @@ impl Sub {
     }
 }
 
+/// For this long (ms) after the wheel scrolled a list it goes on scrolling it.
+const SCROLLING: u128 = 700;
+
+/// By when the tiles have gone for a page of the Windows looks (of 1).
+const LEAVES: f32 = 0.2;
+
 /// How long the movement takes (ms).
 fn sub_ms() -> f32 {
     crate::motion::msf(300.0, crate::motion::Kind::Popup)
 }
 
-fn title(page: Page) -> &'static str {
+pub(super) fn title(page: Page) -> &'static str {
     match page {
         Page::Wifi => crate::lang::t("Wi-Fi"),
         Page::Bluetooth => crate::lang::t("Bluetooth"),
@@ -224,7 +248,7 @@ fn title(page: Page) -> &'static str {
 }
 
 /// The link along the bottom: its words and where it goes.
-fn foot_link(page: Page) -> (&'static str, Option<&'static str>) {
+pub(super) fn foot_link(page: Page) -> (&'static str, Option<&'static str>) {
     match page {
         Page::Wifi => (crate::lang::t("Wi-Fi settings"), Some("ms-settings:network-wifi")),
         Page::Bluetooth => (crate::lang::t("Bluetooth settings"), Some("ms-settings:bluetooth")),
@@ -233,6 +257,20 @@ fn foot_link(page: Page) -> (&'static str, Option<&'static str>) {
         Page::Power => (crate::lang::t("Power and battery settings"), Some("ms-settings:powersleep")),
         Page::Screens => (crate::lang::t("Display settings"), Some("ms-settings:display")),
         Page::Playing => (crate::lang::t("Open the player"), None),
+    }
+}
+
+/// What a Bluetooth device is shown as. Its name alone says little: nothing in "WH-1000XM5" tells
+/// that it's headphones.
+fn device_symbol(d: &sources::Paired) -> Symbol {
+    use crate::widgets::battery::Kind;
+    match crate::widgets::battery::kind(&d.name) {
+        _ if d.audio => Symbol::Headphones,
+        _ if d.phone => Symbol::Bluetooth,
+        Kind::Mouse => Symbol::Mouse,
+        Kind::Keyboard => Symbol::Keyboard,
+        Kind::Controller => Symbol::Controller,
+        Kind::Headset => Symbol::Headphones,
     }
 }
 
@@ -285,6 +323,9 @@ impl Quick {
                                 crate::lang::t("Didn't connect. Click to try again.").to_string()
                             } else if n.guard == sources::Guard::Open {
                                 crate::lang::t("Open, no password").to_string()
+                            } else if n.known && !self.soft {
+                                // (Its sign shows how well it's heard.)
+                                crate::lang::t("Secured").to_string()
                             } else if !n.known {
                                 crate::lang::t("Password needed").to_string()
                             } else {
@@ -293,7 +334,9 @@ impl Quick {
                             let password = n.guard != sources::Guard::Open && (!n.known || n.is(&lists.refused));
                             let does = if n.connected { Do::Nothing } else { Do::Join { net: n.clone(), password } };
                             let mut row = Row::item(Symbol::Wifi, n.name.clone(), does).with(detail).ticked(n.connected);
-                            row.away = false;
+                            if !self.soft {
+                                (row.glyph, row.bars) = (Some(win_sub::waves(n.bars)), Some(n.bars));
+                            }
                             rows.push(row);
                         }
                     }
@@ -325,15 +368,9 @@ impl Quick {
                         if let (true, Some(p)) = (d.connected, d.percent) {
                             detail = format!("{detail} · {p}%");
                         }
-                        let symbol = match crate::widgets::battery::kind(&d.name) {
-                            crate::widgets::battery::Kind::Mouse => Symbol::Mouse,
-                            crate::widgets::battery::Kind::Keyboard => Symbol::Keyboard,
-                            crate::widgets::battery::Kind::Controller => Symbol::Controller,
-                            _ if d.audio => Symbol::Headphones,
-                            _ => Symbol::Bluetooth,
-                        };
+                        let symbol = device_symbol(d);
                         let does = if d.audio && lists.changing.is_none() { Do::Device(d.address, !d.connected) } else { Do::Nothing };
-                        rows.push(Row::item(symbol, d.name.clone(), does).with(detail).ticked(d.connected));
+                        rows.push(Row { glyph: d.phone.then_some("\u{E8EA}"), ..Row::item(symbol, d.name.clone(), does).with(detail).ticked(d.connected) });
                     }
                     if devices.is_empty() {
                         rows.push(Row::note(crate::lang::t("No paired devices.")));
@@ -348,19 +385,25 @@ impl Quick {
                     rows.push(Row::level(if muted { Symbol::Muted } else { Symbol::Loud }, crate::lang::t("Volume"), v, Do::Volume));
                 }
                 if !lists.speakers.is_empty() {
-                    rows.push(Row::section(crate::lang::t("Sound output")));
+                    rows.push(Row { line: !rows.is_empty(), ..Row::section(crate::lang::t("Sound output")) });
                     for d in &lists.speakers {
-                        rows.push(Row::item(Symbol::Loud, d.name.clone(), Do::Speaker(d.id.clone())).ticked(lists.speaker.as_deref() == Some(d.id.as_str())));
+                        let mut row = Row::item(Symbol::Loud, d.name.clone(), Do::Speaker(d.id.clone())).ticked(lists.speaker.as_deref() == Some(d.id.as_str()));
+                        row.glyph = Some(match d.form {
+                            crate::audio::Form::Headphones => win_sub::sign(Symbol::Headphones),
+                            crate::audio::Form::Screen => win_sub::sign(Symbol::Display),
+                            crate::audio::Form::Other => "\u{E7F5}",
+                        });
+                        rows.push(row);
                     }
                 }
                 if !lists.apps.is_empty() {
-                    rows.push(Row::section(crate::lang::t("Apps")));
+                    rows.push(Row { line: !rows.is_empty(), ..Row::section(crate::lang::t("Apps")) });
                     for a in &lists.apps {
-                        rows.push(Row::level(Symbol::Music, a.name.clone(), a.level, Do::App(a.pid)));
+                        rows.push(Row { icon: a.icon.clone(), ..Row::level(Symbol::Music, a.name.clone(), a.level, Do::App(a.pid)) });
                     }
                 }
                 if let Some((v, muted)) = self.mic {
-                    rows.push(Row::section(crate::lang::t("Microphone")));
+                    rows.push(Row { line: !rows.is_empty(), ..Row::section(crate::lang::t("Microphone")) });
                     rows.push(Row::level(if muted { Symbol::MicOff } else { Symbol::Mic }, String::new(), v, Do::MicLevel));
                     for d in &lists.mics {
                         rows.push(Row::item(Symbol::Mic, d.name.clone(), Do::Mic(d.id.clone())).ticked(lists.mic.as_deref() == Some(d.id.as_str())));
@@ -374,18 +417,24 @@ impl Quick {
                 let screens: Vec<Slider> = self.sliders.iter().copied().filter(|s| matches!(s, Slider::Brightness(_))).collect();
                 for &sl in &screens {
                     let Slider::Brightness(h) = sl else { continue };
-                    rows.push(Row::level(Symbol::Sun, soft::display_title(&self.sliders, sl), self.value(sl), Do::Brightness(h)));
+                    // (The page is called Display already.)
+                    let name = if screens.len() == 1 { crate::lang::t("Brightness").into() } else { soft::display_title(&self.sliders, sl) };
+                    rows.push(Row::level(Symbol::Sun, name, self.value(sl), Do::Brightness(h)));
                 }
-                rows.push(Row::switch(crate::lang::t("Dark mode"), crate::tiles::dark_mode(), Do::Dark));
+                rows.push(Row::switch(Symbol::Contrast, crate::lang::t("Dark mode"), crate::tiles::dark_mode(), Do::Dark));
                 if let Some(on) = self.hdr {
-                    rows.push(Row::switch("HDR", on, Do::Hdr));
+                    rows.push(Row::switch(Symbol::Display, "HDR", on, Do::Hdr));
                 }
                 rows.push(Row::away(Symbol::Night, crate::lang::t("Night light"), "ms-settings:nightlight"));
             }
             Page::Power => {
                 if let Some(current) = self.power_mode {
                     rows.push(Row::section(current.supply.label()));
-                    rows.extend(Mode::ALL.iter().enumerate().map(|(i, &mode)| Row::item(mode.symbol(), mode.label(), Do::Mode(i)).ticked(mode == current.mode)));
+                    rows.extend(Mode::ALL.iter().enumerate().map(|(i, &mode)| Row {
+                        // (A dial that turns further, as they go faster.)
+                        glyph: Some(["\u{EC48}", "\u{EC49}", "\u{EC4A}"][i.min(2)]),
+                        ..Row::item(mode.symbol(), mode.label(), Do::Mode(i)).ticked(mode == current.mode)
+                    }));
                 } else {
                     rows.push(Row::note(crate::lang::t("Windows offers no power modes here.")));
                 }
@@ -393,7 +442,7 @@ impl Quick {
             }
             Page::Screens => {
                 let names = [crate::lang::t("PC screen only"), crate::lang::t("Duplicate"), crate::lang::t("Extend"), crate::lang::t("Second screen only")];
-                rows.extend(names.into_iter().enumerate().map(|(i, name)| Row::item(Symbol::Display, name, Do::Project(i)).ticked(lists.projection == Some(i))));
+                rows.extend(names.into_iter().enumerate().map(|(i, name)| Row { glyph: Some(win_sub::SCREENS[i]), ..Row::item(Symbol::Display, name, Do::Project(i)).ticked(lists.projection == Some(i)) }));
                 rows.push(Row::away(Symbol::Cast, crate::lang::t("Cast to a TV"), "ms-settings-connectabledevices:devicediscovery"));
             }
             Page::Playing => {
@@ -458,7 +507,7 @@ impl Quick {
         let (rows, switch) = self.sub_rows(page);
         self.hover = None;
         self.pressed = None;
-        self.sub = Some(Sub { page, rows, switch, from: r, round, t: 0.0, anim: Some((Instant::now(), 0.0)), closing: false, scroll: 0.0, hover: None, drag: None, beyond: 0.0 });
+        self.sub = Some(Sub { page, rows, soft: self.soft, foot: 0.0, switch, from: r, round, t: 0.0, anim: Some((Instant::now(), 0.0)), closing: false, scroll: 0.0, scrolled: None, hover: None, drag: None, beyond: 0.0 });
         self.measure_sub();
         self.reshape();
         // (A panel that grew above the dock has what's drawn in it that much further down.)
@@ -509,7 +558,9 @@ impl Quick {
         let Some((since, from)) = sub.anim else { return false };
         let to = if sub.closing { 0.0 } else { 1.0 };
         let done = (since.elapsed().as_secs_f32() * 1000.0 / sub_ms()).min(1.0);
-        sub.t = from + (to - from) * done;
+        // (A page of the Windows looks starts leaving at once, rather than lingering.)
+        let along = if sub.closing && !sub.soft { 1.0 - (1.0 - done).powi(2) } else { done };
+        sub.t = from + (to - from) * along;
         if done >= 1.0 {
             self.finish_sub();
         }
@@ -548,9 +599,10 @@ impl Quick {
         let s = self.s;
         let card = self.sub_card();
         let Some(sub) = &self.sub else { return Vec::new() };
-        let mut y = card.top + (HEAD - sub.scroll) * s;
+        let (head, pad) = if self.soft { (HEAD, PAD) } else { (win_sub::HEAD, win_sub::INSET) };
+        let mut y = card.top + (head - sub.scroll) * s;
         sub.rows.iter().map(|row| {
-            let r = D2D_RECT_F { left: card.left + PAD * s, top: y, right: card.right - PAD * s, bottom: y + row.height() * s };
+            let r = D2D_RECT_F { left: card.left + pad * s, top: y, right: card.right - pad * s, bottom: y + row.height(self.soft) * s };
             y = r.bottom;
             r
         }).collect()
@@ -559,13 +611,24 @@ impl Quick {
     /// The part of the card the list shows in.
     fn sub_window(&self) -> D2D_RECT_F {
         let card = self.sub_card();
+        if !self.soft {
+            return D2D_RECT_F { top: card.top + win_sub::HEAD * self.s, bottom: card.bottom - win_sub::FOOT * self.s, ..card };
+        }
         D2D_RECT_F { top: card.top + HEAD * self.s, bottom: card.bottom - (FOOT + PAD) * self.s, ..card }
     }
 
-    fn sub_rect(&self, at: At) -> D2D_RECT_F {
+    pub(super) fn sub_rect(&self, at: At) -> D2D_RECT_F {
         let s = self.s;
         let card = self.sub_card();
         match at {
+            At::Back if !self.soft => D2D_RECT_F { left: card.left + 4.0 * s, top: card.top + 4.0 * s, right: card.left + 44.0 * s, bottom: card.top + 44.0 * s },
+            At::Switch if !self.soft => win_sub::switch(card, s),
+            At::Again => win_sub::again(card, s),
+            At::Foot if !self.soft => {
+                let (left, mid) = (card.left + win_sub::INSET * s, card.bottom - win_sub::FOOT / 2.0 * s);
+                let wide = self.sub.as_ref().map_or(0.0, |sub| sub.foot) + 24.0 * s;
+                D2D_RECT_F { left, top: mid - 18.0 * s, right: (left + wide).min(win_sub::again(card, s).left - 4.0 * s), bottom: mid + 18.0 * s }
+            }
             At::Back => D2D_RECT_F { left: card.left + PAD * s, top: card.top + 7.0 * s, right: card.left + (PAD + 32.0) * s, bottom: card.top + 39.0 * s },
             At::Switch => D2D_RECT_F { left: card.right - (PAD + 52.0) * s, top: card.top + 10.0 * s, right: card.right - (PAD + 8.0) * s, bottom: card.top + 36.0 * s },
             At::Row(i) => self.sub_places().get(i).copied().unwrap_or_default(),
@@ -592,6 +655,9 @@ impl Quick {
             }
         }
         all.push(At::Foot);
+        if !self.soft && sub.page == Page::Wifi && sub.switch == Some(true) {
+            all.push(At::Again);
+        }
         all
     }
 
@@ -611,6 +677,9 @@ impl Quick {
     /// The line of a level row (window pixels).
     fn sub_line(&self, row: D2D_RECT_F) -> D2D_RECT_F {
         let s = self.s;
+        if !self.soft {
+            return win_sub::line(row, s);
+        }
         let mid = row.bottom - 17.0 * s;
         D2D_RECT_F { left: row.left + 40.0 * s, top: mid - 3.0 * s, right: row.right - 12.0 * s, bottom: mid + 3.0 * s }
     }
@@ -689,8 +758,10 @@ impl Quick {
     }
 
     pub(super) fn sub_wheel(&mut self, x: f32, y: f32, up: bool) {
-        // Over a level the wheel moves it, as on the controls.
-        if let Some(At::Row(i)) = self.sub_hit(x, y)
+        // Over a level the wheel moves it, as on the controls: unless it was scrolling the list,
+        // and the level only came under the mouse on the way.
+        let scrolling = self.sub.as_ref().and_then(|s| s.scrolled).is_some_and(|at| at.elapsed().as_millis() < SCROLLING);
+        if !scrolling && let Some(At::Row(i)) = self.sub_hit(x, y)
             && let Some(Look::Level(v)) = self.sub.as_ref().and_then(|s| s.rows.get(i)).map(|r| r.look)
         {
             self.set_sub_level(i, v + if up { 0.02 } else { -0.02 });
@@ -702,6 +773,7 @@ impl Quick {
             return;
         }
         if let Some(sub) = &mut self.sub {
+            sub.scrolled = (sub.beyond > 0.0).then(Instant::now);
             sub.scroll = (sub.scroll + if up { -48.0 } else { 48.0 }).clamp(0.0, sub.beyond);
             self.draw();
         }
@@ -733,6 +805,9 @@ impl Quick {
                     switch_radio(wifi, !on);
                     self.refresh_sub();
                 }
+            }
+            At::Again => {
+                sources::look_for_networks(wifi_in_use());
             }
             At::Media(i) => {
                 use crate::media::Button;
@@ -872,6 +947,7 @@ impl Quick {
         match at {
             At::Back => (crate::lang::t("Back").into(), title(sub.page).into(), None, None, rect),
             At::Switch => (title(sub.page).into(), String::new(), sub.switch, None, rect),
+            At::Again => (crate::lang::t("Refresh").into(), String::new(), None, None, rect),
             At::Foot => (foot_link(sub.page).0.into(), String::new(), None, None, rect),
             At::Media(i) => ([crate::lang::t("Previous track"), crate::lang::t("Play or pause"), crate::lang::t("Next track")][i.min(2)].into(), String::new(), None, None, rect),
             At::Row(i) => {
@@ -881,11 +957,15 @@ impl Quick {
                     (Do::Seek, _) => crate::lang::t("Place in the song").into(),
                     _ => row.name.clone(),
                 };
+                let detail = match row.bars {
+                    Some(n) => format!("{}, {}", row.detail, bars(n)),
+                    None => row.detail.clone(),
+                };
                 match row.look {
                     Look::Level(v) => (name, row.detail.clone(), None, Some(v), rect),
                     Look::Switch => (name, row.detail.clone(), Some(row.on), None, rect),
-                    Look::Item if row.does != Do::Nothing && !row.away => (name, row.detail.clone(), Some(row.on), None, rect),
-                    _ => (name, row.detail.clone(), None, None, rect),
+                    Look::Item if row.does != Do::Nothing && !row.away => (name, detail, Some(row.on), None, rect),
+                    _ => (name, detail, None, None, rect),
                 }
             }
         }
@@ -909,12 +989,13 @@ impl Quick {
                 left = self.pieces.take();
                 left.iter_mut().for_each(|p| p.alpha *= shows);
             }
-        } else if e < 0.99 {
+        } else if sub.t < LEAVES {
+            // Gone before the page is there: two lots of words never lie over each other.
             let mut moved = base;
-            moved.M31 -= 0.3 * e * W * self.s;
+            moved.M31 -= 0.12 * e * W * self.s;
             moved.M32 += self.lift();
             unsafe { ctx.SetTransform(&moved) };
-            let done = crate::gfx::faded(ctx, 1.0 - e, main);
+            let done = crate::gfx::faded(ctx, 1.0 - sub.t / LEAVES, main);
             unsafe { ctx.SetTransform(&base) };
             done?;
         }
@@ -935,32 +1016,36 @@ impl Quick {
         let (shape, round) = self.sub_shape();
         let card = self.sub_card();
         let ctx = pen.ctx;
-        let (dark, accent) = crate::settings::popup_theme();
-        let accent = if self.soft { D2D1_COLOR_F { r: 0.04, g: 0.52, b: 1.0, a: 1.0 } } else { accent };
-        let on_accent = if self.soft || !dark { (1.0, 1.0, 1.0) } else { (0.0, 0.0, 0.0) };
-        let on_accent = D2D1_COLOR_F { r: on_accent.0, g: on_accent.1, b: on_accent.2, a: 1.0 };
+        if !self.soft {
+            let shows = ((sub.t - LEAVES) / 0.45).clamp(0.0, 1.0);
+            return unsafe {
+                let mut m = Matrix3x2::identity();
+                ctx.GetTransform(&mut m);
+                let mut moved = m;
+                moved.M31 += (1.0 - e) * 0.4 * W * s;
+                ctx.SetTransform(&moved);
+                let done = crate::gfx::faded(ctx, shows, || win_sub::paint(self, pen, sub, card, self.sub_window(), &self.sub_places()));
+                ctx.SetTransform(&m);
+                done
+            };
+        }
+        let (dark, _) = crate::settings::popup_theme();
+        let accent = D2D1_COLOR_F { r: 0.04, g: 0.52, b: 1.0, a: 1.0 };
+        let on_accent = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
         let shade = |a: f32| if dark { D2D1_COLOR_F { r: 0.07, g: 0.07, b: 0.09, a } } else { D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a } };
-        let item_round = if self.soft { 12.0 * s } else { 4.0 * s };
+        let item_round = 12.0 * s;
 
         unsafe {
             let mut m = Matrix3x2::identity();
             ctx.GetTransform(&mut m);
-            if !self.soft {
-                // Slides in from the side.
-                let mut moved = m;
-                moved.M31 += (1.0 - e) * W * s;
-                ctx.SetTransform(&moved);
-            }
             let done = (|| -> Result<()> {
-                if self.soft {
-                    pen.alpha.set((e * 5.0).min(1.0));
-                    pen.glass(shape, round, false, false)?;
-                    // A little more body than a button, so a list reads over anything.
-                    pen.fill(shape, round, shade(0.30 * e))?;
-                }
+                pen.alpha.set((e * 5.0).min(1.0));
+                pen.glass(shape, round, false, false)?;
+                // A little more body than a button, so a list reads over anything.
+                pen.fill(shape, round, shade(0.30 * e))?;
                 ctx.PushAxisAlignedClip(&shape, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                 // The words come once the card has mostly opened.
-                let words = if self.soft { ((sub.t - 0.3) / 0.6).clamp(0.0, 1.0) } else { 1.0 };
+                let words = ((sub.t - 0.3) / 0.6).clamp(0.0, 1.0);
                 let drawn = crate::gfx::faded(ctx, words, || {
                     let lit = |at: At| sub.hover == Some(at);
                     let hover = |at: At, round: f32| -> Result<()> {
@@ -1002,24 +1087,16 @@ impl Quick {
                                     switch(inner, row.on)?;
                                 }
                                 Look::Item => {
-                                    // (In the Windows look the one in use is a lit row; with
-                                    // glass, a blue circle.)
-                                    if !self.soft && row.on {
-                                        pen.fill(r, item_round, pen.wash(0.10))?;
-                                    }
+                                    // (The one in use has a blue circle.)
                                     if row.does != Do::Nothing {
                                         hover(At::Row(i), item_round)?;
                                     }
                                     let mid = (r.top + r.bottom) / 2.0;
                                     let dot = D2D_RECT_F { left: inner.left, right: inner.left + 28.0 * s, top: mid - 14.0 * s, bottom: mid + 14.0 * s };
                                     let mut ink = pen.ink(0.92);
-                                    if self.soft {
-                                        pen.fill(dot, 99.0 * s, if row.on { accent } else { pen.wash(0.14) })?;
-                                        if row.on {
-                                            ink = on_accent;
-                                        }
-                                    } else if row.on {
-                                        ink = accent;
+                                    pen.fill(dot, 99.0 * s, if row.on { accent } else { pen.wash(0.14) })?;
+                                    if row.on {
+                                        ink = on_accent;
                                     }
                                     if let Some(symbol) = row.symbol {
                                         symbol_in(symbol, dot, 15.0, ink)?;
@@ -1047,7 +1124,7 @@ impl Quick {
                                     }
                                     pen.fill(line, 99.0 * s, pen.wash(0.24))?;
                                     let end = line.left + (line.right - line.left) * v;
-                                    pen.fill(D2D_RECT_F { right: end.max(line.left + 6.0 * s), ..line }, 99.0 * s, if self.soft { D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } } else { accent })?;
+                                    pen.fill(D2D_RECT_F { right: end.max(line.left + 6.0 * s), ..line }, 99.0 * s, on_accent)?;
                                     if sub.drag == Some(i) || lit(At::Row(i)) {
                                         let x = end.clamp(line.left + 6.0 * s, line.right - 6.0 * s);
                                         let knob = D2D_RECT_F { left: x - 7.0 * s, right: x + 7.0 * s, top: mid - 7.0 * s, bottom: mid + 7.0 * s };
@@ -1083,9 +1160,14 @@ impl Quick {
 
     /// Reads how far the list can scroll, for the wheel and the keyboard.
     fn measure_sub(&mut self) {
+        // (The Windows looks' page fills the panel, which may be taller than it needs.)
+        let list = self.sub_window();
+        let shown = (list.bottom - list.top) / self.s;
+        let foot = self.sub.as_ref().filter(|sub| !sub.soft).map_or(0.0, |sub| self.measured(foot_link(sub.page).0, win_sub::CAPTION));
         if let Some(sub) = &mut self.sub {
-            sub.beyond = (sub.body() - BODY).max(0.0);
+            sub.beyond = (sub.body() - if sub.soft { BODY } else { shown }).max(0.0);
             sub.scroll = sub.scroll.min(sub.beyond);
+            sub.foot = foot;
         }
     }
 
@@ -1108,4 +1190,18 @@ pub(super) enum Chosen {
     Page(&'static str),
     Password(sources::Net),
     Mode(usize),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headphones_and_phones_are_never_shown_as_a_mouse() {
+        let device = |name: &str, audio, phone| sources::Paired { address: 1, name: name.into(), connected: true, percent: None, audio, phone };
+        assert_eq!(device_symbol(&device("WH-1000XM5", true, false)), Symbol::Headphones);
+        assert_eq!(device_symbol(&device("Pixel 9", false, true)), Symbol::Bluetooth);
+        assert_eq!(device_symbol(&device("MX Master 3S", false, false)), Symbol::Mouse);
+        assert_eq!(device_symbol(&device("Xbox Wireless Controller", false, false)), Symbol::Controller);
+    }
 }

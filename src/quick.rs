@@ -13,6 +13,7 @@ mod soft;
 mod profiles;
 mod sources;
 mod sub;
+mod win_sub;
 mod windows_grid;
 pub(crate) use soft::Carry;
 
@@ -1513,13 +1514,18 @@ impl Quick {
     }
 
     fn layout_from(&mut self, old: Option<RECT>) -> bool {
-        self.soft = crate::settings::soft_look();
+        let soft = crate::settings::soft_look();
         self.sliders = self.wanted_sliders();
         unsafe {
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             if !GetMonitorInfoW(MonitorFromRect(&self.zone, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
                 return false;
             }
+            if soft != self.soft {
+                // (A submenu is measured for the look it was opened in.)
+                self.sub = None;
+            }
+            self.soft = soft;
             let screen = mi.rcMonitor;
             let dpi = crate::dock::flyout_dpi(self.zone);
             let (width, height) = crate::dock::flyout_space(self.zone, self.dock_top, screen, dpi);
@@ -2834,7 +2840,7 @@ impl Quick {
                 // Footer: battery, editing the tiles, settings and power actions.
                 let fy = self.foot_y() * s;
                 let footer = D2D_RECT_F { left: 0.0, top: fy, right: W * s, bottom: self.height() * s };
-                ctx.FillRectangle(&footer, &brush(if dark { 0.04 } else { 0.03 })?);
+                ctx.FillRectangle(&footer, &ctx.CreateSolidColorBrush(&win_sub::strip_tone(dark), None)?);
                 ctx.FillRectangle(&D2D_RECT_F { left: 0.0, top: fy, right: W * s, bottom: fy + 1.0 }, &brush(0.08)?);
                 if let Some((pct, plugged)) = self.battery() {
                     let br = self.rect(Hit::Battery);

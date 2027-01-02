@@ -63,6 +63,7 @@ pub struct Paired {
     pub percent: Option<u32>,
     /// A speaker or headset: the only kind an app can connect and disconnect.
     pub audio: bool,
+    pub phone: bool,
 }
 
 /// A program making sound, and how loud it's set.
@@ -71,7 +72,12 @@ pub struct AppVolume {
     pub pid: u32,
     pub name: String,
     pub level: f32,
+    /// Its own icon.
+    pub icon: Option<Icon>,
 }
+
+/// An icon's pixels, its width and its height.
+pub type Icon = std::sync::Arc<(Vec<u8>, u32, u32)>;
 
 #[derive(Clone, Debug, Default)]
 pub struct Lists {
@@ -315,9 +321,10 @@ fn paired() -> Result<Vec<Paired>> {
     for info in DeviceInformation::FindAllAsyncAqsFilter(&BluetoothDevice::GetDeviceSelectorFromPairingState(true)?)?.get()? {
         let Ok(d) = BluetoothDevice::FromIdAsync(&info.Id()?).and_then(|a| a.get()) else { continue };
         let address = d.BluetoothAddress()?;
-        // (Major class 4: audio and video.)
-        let audio = (d.ClassOfDevice()?.RawValue()? >> 8) & 0x1f == 4;
-        out.push(Paired { address, name: d.Name()?.to_string(), connected: d.ConnectionStatus()? == BluetoothConnectionStatus::Connected, percent: crate::widgets::bluetooth::level(&levels, address), audio });
+        // (Major class 2: phones, 4: audio and video.)
+        let class = (d.ClassOfDevice()?.RawValue()? >> 8) & 0x1f;
+        let (phone, audio) = (class == 2, class == 4);
+        out.push(Paired { address, name: d.Name()?.to_string(), connected: d.ConnectionStatus()? == BluetoothConnectionStatus::Connected, percent: crate::widgets::bluetooth::level(&levels, address), audio, phone });
     }
     for info in DeviceInformation::FindAllAsyncAqsFilter(&BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)?)?.get()? {
         let Ok(d) = BluetoothLEDevice::FromIdAsync(&info.Id()?).and_then(|a| a.get()) else { continue };
@@ -325,7 +332,9 @@ fn paired() -> Result<Vec<Paired>> {
         if out.iter().any(|p| p.address == address) {
             continue;
         }
-        out.push(Paired { address, name: d.Name()?.to_string(), connected: d.ConnectionStatus()? == BluetoothConnectionStatus::Connected, percent: crate::widgets::bluetooth::level(&levels, address), audio: false });
+        // (Kind 1 of how it says it looks: a phone.)
+        let phone = d.Appearance().and_then(|a| a.Category()).is_ok_and(|kind| kind == 1);
+        out.push(Paired { address, name: d.Name()?.to_string(), connected: d.ConnectionStatus()? == BluetoothConnectionStatus::Connected, percent: crate::widgets::bluetooth::level(&levels, address), audio: false, phone });
     }
     out.retain(|p| !p.name.is_empty());
     out.sort_by(|a, b| (b.connected, &a.name).cmp(&(a.connected, &b.name)));
@@ -418,6 +427,25 @@ fn sessions() -> Result<Vec<(u32, ISimpleAudioVolume)>> {
     }
 }
 
+/// A program's icon, read again only when its file changed: each look at the sound is on a thread of
+/// its own, which forgets.
+fn icon_of(exe: &str) -> Option<Icon> {
+    static ICONS: Mutex<Vec<(String, crate::apps::IconStamp, Icon)>> = Mutex::new(Vec::new());
+    let stamp = crate::apps::icon_stamp(exe);
+    // (Held while it's read: two looks at once don't both read it.)
+    let mut all = ICONS.lock().ok()?;
+    if let Some(had) = all.iter().find(|i| i.0 == exe && i.1 == stamp) {
+        return Some(had.2.clone());
+    }
+    let icon = std::sync::Arc::new(crate::apps::load_icon(exe, 32)?);
+    all.retain(|i| i.0 != exe);
+    if all.len() >= 32 {
+        all.remove(0);
+    }
+    all.push((exe.to_string(), stamp, icon.clone()));
+    Some(icon)
+}
+
 fn read_apps() -> Vec<AppVolume> {
     let mut out: Vec<AppVolume> = Vec::new();
     for (pid, volume) in sessions().unwrap_or_default() {
@@ -430,7 +458,8 @@ fn read_apps() -> Vec<AppVolume> {
             continue;
         }
         let level = unsafe { volume.GetMasterVolume() }.unwrap_or(1.0);
-        out.push(AppVolume { pid, name, level });
+        let icon = icon_of(&exe);
+        out.push(AppVolume { pid, name, level, icon });
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     out

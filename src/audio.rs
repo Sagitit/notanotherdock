@@ -17,6 +17,18 @@ use windows::core::*;
 pub struct Device {
     pub id: String,
     pub name: String,
+    pub form: Form,
+}
+
+/// What a sound device is, as far as Windows says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Form {
+    /// A speaker, or something Windows doesn't name.
+    #[default]
+    Other,
+    Headphones,
+    /// A screen's own speakers.
+    Screen,
 }
 
 /// The device's friendly name ("Speakers (Realtek Audio)").
@@ -47,6 +59,17 @@ fn session_of(is_player: impl Fn(u32) -> bool) -> Option<ISimpleAudioVolume> {
             }
         }
         inactive
+    }
+}
+
+const FORM_FACTOR: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x1da5d803_d492_4edd_8c23_e0c0ffee7f0e), pid: 0 };
+
+fn form_of(d: &IMMDevice) -> Form {
+    let said = unsafe { d.OpenPropertyStore(STGM_READ).and_then(|store| store.GetValue(&FORM_FACTOR)).and_then(|v| u32::try_from(&v)) };
+    match said.map(|v| EndpointFormFactor(v as i32)) {
+        Ok(v) if v == Headphones || v == Headset => Form::Headphones,
+        Ok(v) if v == DigitalAudioDisplayDevice => Form::Screen,
+        _ => Form::Other,
     }
 }
 
@@ -87,7 +110,7 @@ pub fn devices(mic: bool) -> Vec<Device> {
         for i in 0..list.GetCount().unwrap_or(0) {
             let Ok(d) = list.Item(i) else { continue };
             if let (Some(id), Some(name)) = (id_of(&d), name_of(&d)) {
-                out.push(Device { id, name });
+                out.push(Device { id, name, form: form_of(&d) });
             }
         }
     }
