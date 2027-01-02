@@ -106,9 +106,10 @@ struct Asked {
 static ASKED: Mutex<Asked> = Mutex::new(Asked { read: false, afresh: false, icons: false, remove: Vec::new(), tell: None, rest_until: None });
 static WAKE: Condvar = Condvar::new();
 
-/// How long to leave Windows alone after a read that took this long.
+/// How long to leave Windows alone after a read that took this long: as long again, so new
+/// notifications still show up soon.
 fn rest_after(took: Duration) -> Duration {
-    (took * 3).clamp(Duration::from_secs(4), Duration::from_secs(60))
+    took.clamp(Duration::from_secs(4), Duration::from_secs(30))
 }
 
 fn ask(what: impl FnOnce(&mut Asked)) {
@@ -687,6 +688,6 @@ mod list_tests {
 
     #[test]
     fn a_slow_windows_is_asked_less_often() {
-        assert_eq!([0, 2, 18, 300].map(|s| rest_after(Duration::from_secs(s)).as_secs()), [4, 6, 54, 60]);
+        assert_eq!([0, 2, 18, 300].map(|s| rest_after(Duration::from_secs(s)).as_secs()), [4, 4, 18, 30]);
     }
 }
