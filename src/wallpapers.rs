@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use windows::Graphics::Imaging::*;
 use windows::Storage::Streams::{DataReader, DataWriter, InMemoryRandomAccessStream};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, RECT, SYSTEMTIME, WPARAM};
+use windows::Win32::Globalization::{GEOCLASS_NATION, GetGeoInfoW, GetUserGeoID, SYSGEOTYPE};
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
 use windows::Win32::UI::Shell::{DWPOS_FILL, DWPOS_SPAN, DesktopWallpaper, IDesktopWallpaper};
@@ -508,9 +509,33 @@ fn moment(state: &mut State) -> Now {
     }
     let (local, utc) = unsafe { (GetLocalTime(), GetSystemTime()) };
     let day = |t: &SYSTEMTIME| (t.wHour as f64 * 3600.0 + t.wMinute as f64 * 60.0 + t.wSecond as f64) / 86_400.0;
-    // (No city for the weather: a middle latitude, as far east as the clock says.)
-    let east = (day(&local) - day(&utc) + 0.5).rem_euclid(1.0) - 0.5;
-    Now { unix: now(), day: day(&local), place: state.place.unwrap_or((32.0, east * 360.0)), dark: crate::tiles::dark_mode() }
+    let east = ((day(&local) - day(&utc) + 0.5).rem_euclid(1.0) - 0.5) * 360.0;
+    let place = whereabouts(state.place, *COUNTRY, east);
+    // (Nothing known: a middle latitude, as far east as the clock says.)
+    Now { unix: now(), day: day(&local), place: place.unwrap_or((32.0, east)), known: place.is_some(), dark: crate::tiles::dark_mode() }
+}
+
+/// The middle of the country picked in Windows' settings (Region).
+static COUNTRY: LazyLock<Option<(f64, f64)>> = LazyLock::new(|| unsafe {
+    let id = GetUserGeoID(GEOCLASS_NATION);
+    let read = |what: u32| {
+        let mut text = [0u16; 32];
+        let n = GetGeoInfoW(id, SYSGEOTYPE(what as _), Some(&mut text), 0);
+        let text = String::from_utf16_lossy(text.get(..(n.max(1) - 1) as usize)?);
+        text.trim().replace(',', ".").parse::<f64>().ok()
+    };
+    // (GEO_LATITUDE and GEO_LONGITUDE)
+    Some((read(2)?, read(3)?)).filter(|p| p.0.abs() <= 90.0 && p.1.abs() <= 180.0)
+});
+
+/// Where the daylight is taken from: the weather's city, or else the country. One that the clock
+/// (`east`: degrees east, going by the time zone) says is far away isn't where this PC is.
+fn whereabouts(city: Option<(f64, f64)>, country: Option<(f64, f64)>, east: f64) -> Option<(f64, f64)> {
+    let off = |p: &(f64, f64)| ((p.1 - east + 180.0).rem_euclid(360.0) - 180.0).abs();
+    // (China keeps one time over 60 degrees, and summer time adds 15.)
+    city.filter(|p| off(p) <= 60.0)
+        // (A wide country's middle can be hours off: then only how far north it is counts.)
+        .or(country.filter(|p| off(p) <= 60.0).map(|p| if off(&p) <= 20.0 { p } else { (p.0, east) }))
 }
 
 /// Tells the dock's window to look again at when the next change is.
@@ -1712,5 +1737,26 @@ mod tests {
         state.saved = vec!["b".into()];
         state.from_saved = true;
         assert!((0..9).all(|seed| next(&items, &state, seed).unwrap().id == "b"));
+    }
+
+    #[test]
+    fn the_daylight_is_from_where_the_pc_is() {
+        let (amman, jordan, usa) = ((31.95, 35.93), (31.25, 36.5), (39.45, -98.9));
+        assert_eq!(whereabouts(Some(amman), Some(usa), 45.0), Some(amman));
+        // A weather city on the other side of the world, or none.
+        assert_eq!(whereabouts(Some((34.05, -118.24)), Some(jordan), 45.0), Some(jordan));
+        assert_eq!(whereabouts(None, Some(jordan), 45.0), Some(jordan));
+        // Windows left on the United States, in Jordan.
+        assert_eq!(whereabouts(None, Some(usa), 45.0), None);
+        // Los Angeles: the country's middle is too far east.
+        assert_eq!(whereabouts(None, Some(usa), -120.0), Some((39.45, -120.0)));
+        // Either side of the date line.
+        assert_eq!(whereabouts(Some((-17.7, -178.8)), None, 180.0), Some((-17.7, -178.8)));
+    }
+
+    #[test]
+    fn windows_country_has_a_place() {
+        let at = *COUNTRY;
+        assert!(at.is_some(), "{at:?}");
     }
 }
