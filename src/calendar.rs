@@ -289,6 +289,8 @@ struct Calendar {
     /// Your notifications, newest first (kept from last time while a fresh read runs), and
     /// whether Windows lets the dock read them.
     notes: Vec<crate::notes::Note>,
+    /// Which version of the list that is.
+    notes_seen: usize,
     notes_allowed: bool,
     /// Height of the notifications part (DIPs), and where the dock's top is.
     nh: f32,
@@ -469,15 +471,13 @@ pub fn warm(engine: &Rc<Engine>, zone: RECT) {
     });
 }
 
-/// While it's closed, the notifications are read again when their number has changed, so it opens
-/// with the right ones and doesn't change size on the way.
+/// Picks up notifications that came in while a card was being moved, and while it's closed gets
+/// its widgets ready.
 pub fn keep_ready() {
     with(|c| {
-        if !c.open && c.notes_allowed && c.notes.len() != crate::notes::count() {
-            crate::notes::fetch(c.hwnd, WM_APP_NOTES, c.soft);
-        }
+        c.on_notes();
         if !c.open {
-            // The same for its widgets.
+            // What its widgets show is kept up to date too.
             if crate::settings::soft_look() && c.soft { c.stock(true) } else { c.shelf.rest() }
         }
     });
@@ -497,12 +497,12 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
         c.zone = zone;
         c.from = from;
         c.from_r = from_r;
-        c.open = true;
         c.dock_top = dock_top;
-        // Reserve the height already known from the clock's notification count.
         c.soft = crate::settings::soft_look();
-        let count = crate::notes::count();
-        c.nh = if count > c.notes.len() { c.height_for(count) } else { c.notes_height() };
+        // It opens with the notifications the clock's dot stands for, at their height.
+        c.on_notes();
+        c.open = true;
+        c.nh = c.notes_height();
         c.layout(dock_top);
         if c.soft {
             (c.shelf.scroll, c.shelf.scroll_to) = (0.0, 0.0);
@@ -634,6 +634,7 @@ fn create(engine: &Rc<Engine>) -> Option<Calendar> {
             s: 1.0,
             open: false,
             notes: Vec::new(),
+            notes_seen: 0,
             notes_allowed: true,
             nh: NOTE_HEAD + EMPTY_H + NOTE_PAD,
             fx: None,
@@ -1100,14 +1101,15 @@ impl Calendar {
 
     /// Picks up a finished read of your notifications, resizing the panel to fit.
     fn on_notes(&mut self) {
-        let Some(result) = crate::notes::take() else { return };
+        // (While a card moves they wait: see `keep_ready`.)
         if self.fx.is_some() || self.drag.is_some() { return; }
+        let Some((seen, result)) = crate::notes::newer(self.notes_seen) else { return };
+        self.notes_seen = seen;
         match result {
             Some(list) => {
                 let list = if self.soft { by_app(list) } else { list };
                 // The same ones as it opened with: nothing to draw again while it's opening.
-                let same = |a: &Note, b: &Note| (a.id, &a.title, &a.body, &a.when, a.icon.is_some()) == (b.id, &b.title, &b.body, &b.when, b.icon.is_some());
-                if self.notes_allowed && list.len() == self.notes.len() && list.iter().zip(&self.notes).all(|(a, b)| same(a, b)) && (self.notes_height() - self.nh).abs() <= 0.01 {
+                if self.notes_allowed && list.len() == self.notes.len() && list.iter().zip(&self.notes).all(|(a, b)| a.same(b)) && (self.notes_height() - self.nh).abs() <= 0.01 {
                     return;
                 }
                 self.notes = list;

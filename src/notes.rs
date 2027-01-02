@@ -5,8 +5,9 @@
 //! "UserNotificationListener"); it can turn that off in Settings > Privacy > Notifications.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Once};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus};
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
 use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, SYSTEMTIME, WPARAM};
@@ -32,74 +33,188 @@ pub struct Note {
     pub icon: Option<crate::menu::Pic>,
 }
 
-/// What a background read left for the calendar to pick up: None until it's done, Some(None)
-/// when Windows doesn't allow reading them.
-static RESULT: Mutex<Option<Option<Vec<Note>>>> = Mutex::new(None);
-static READ_VERSION: AtomicUsize = AtomicUsize::new(0);
-
-enum CalendarJob {
-    Read { window: isize, message: u32, version: usize, icons: bool },
-    Remove(Vec<u32>),
+impl Note {
+    /// Whether it would look the same.
+    pub fn same(&self, b: &Note) -> bool {
+        (self.id, self.time, &self.title, &self.body, &self.when, self.icon.is_some()) == (b.id, b.time, &b.title, &b.body, &b.when, b.icon.is_some())
+    }
 }
 
-// Keep slow listener calls off the UI thread. A reopen must read after all
-// preceding dismissals, and a pending read must never put dismissed cards back.
-fn enqueue(job: CalendarJob) {
-    use std::sync::{LazyLock, mpsc};
-    static QUEUE: LazyLock<mpsc::Sender<CalendarJob>> = LazyLock::new(|| {
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            use windows::Win32::System::Com::*;
-            let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
-            // Each app's icon, once read.
-            let mut known: HashMap<String, Option<crate::menu::Pic>> = HashMap::new();
-            for job in rx {
-                match job {
-                    CalendarJob::Read { window, message, version, icons } => {
-                        let mut notes = read().ok().flatten();
-                        if icons && let Some(list) = &mut notes {
-                            give_icons(list, &known);
-                        }
-                        // Hands a list over, unless it's out of date by now.
-                        let publish = |notes: Option<Vec<Note>>| {
-                            if let Ok(mut result) = RESULT.lock() {
-                                if version != READ_VERSION.load(Ordering::Acquire) { return false; }
-                                if let Some(list) = &notes { COUNT.store(list.len(), Ordering::Relaxed); }
-                                *result = Some(notes);
-                            }
-                            unsafe { let _ = PostMessageW(HWND(window as *mut _), message, WPARAM(0), LPARAM(0)); }
-                            true
-                        };
-                        if !publish(notes.clone()) || !icons {
-                            continue;
-                        }
-                        // The list shows at once; icons not seen before follow.
-                        let Some(mut list) = notes else { continue };
-                        let mut found = false;
-                        for note in &list {
-                            if !note.aumid.is_empty() && !known.contains_key(&note.aumid) {
-                                let pic = crate::apps::load_icon_now(&format!("{}{}", crate::apps::APPS_FOLDER, note.aumid), 64).map(std::sync::Arc::new);
-                                found |= pic.is_some();
-                                known.insert(note.aumid.clone(), pic);
-                            }
-                        }
-                        if found {
-                            give_icons(&mut list, &known);
-                            publish(Some(list));
-                        }
-                    }
-                    CalendarJob::Remove(ids) => {
-                        if let Ok(listener) = UserNotificationListener::Current() {
-                            for id in ids { let _ = listener.RemoveNotification(id); }
-                        }
-                    }
-                }
+/// The notifications as last read. The dot by the clock and the panel both go by this one list, so
+/// they never disagree, however long Windows takes to hand the next one over.
+#[derive(Default)]
+struct Latest {
+    /// None when Windows doesn't allow reading them.
+    notes: Option<Vec<Note>>,
+    /// Goes up when the list changes. 0: not read yet.
+    version: usize,
+    /// Dismissed here, and maybe not gone from Windows yet: a read already under way may still
+    /// bring them.
+    leaving: Vec<u32>,
+}
+
+impl Latest {
+    /// Takes in a finished read. True if it changed anything.
+    fn take_in(&mut self, mut read: Option<Vec<Note>>) -> bool {
+        if let Some(list) = &mut read {
+            list.retain(|n| !self.leaving.contains(&n.id));
+        }
+        let changed = self.version == 0 || match (&self.notes, &read) {
+            (Some(a), Some(b)) => a.len() != b.len() || !a.iter().zip(b).all(|(a, b)| a.same(b)),
+            (a, b) => a.is_some() != b.is_some(),
+        };
+        if changed {
+            self.notes = read;
+            self.version += 1;
+        }
+        changed
+    }
+
+    /// Dismissed ones leave at once. (Not a new version: the panel has let them go itself.)
+    fn dismiss(&mut self, ids: &[u32]) {
+        self.leaving.extend(ids);
+        if let Some(list) = &mut self.notes {
+            list.retain(|n| !ids.contains(&n.id));
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.notes.as_ref().map_or(0, Vec::len)
+    }
+}
+
+static LATEST: Mutex<Latest> = Mutex::new(Latest { notes: None, version: 0, leaving: Vec::new() });
+/// How many notifications are in [`LATEST`] (for the dot on the dock's clock).
+static COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// What the thread that talks to Windows is asked to do next. However often it's asked to read,
+/// that is one read: on some PCs Windows takes many seconds over it.
+#[derive(Default)]
+struct Asked {
+    read: bool,
+    /// Every text again, not only those of new notifications.
+    afresh: bool,
+    /// With each app's icon.
+    icons: bool,
+    remove: Vec<u32>,
+    /// The window to tell when the list has changed, and the message for it.
+    tell: Option<(isize, u32)>,
+    /// A background read isn't due before this.
+    rest_until: Option<Instant>,
+}
+
+static ASKED: Mutex<Asked> = Mutex::new(Asked { read: false, afresh: false, icons: false, remove: Vec::new(), tell: None, rest_until: None });
+static WAKE: Condvar = Condvar::new();
+
+/// How long to leave Windows alone after a read that took this long: as long again, so new
+/// notifications still show up soon.
+fn rest_after(took: Duration) -> Duration {
+    took.clamp(Duration::from_secs(4), Duration::from_secs(30))
+}
+
+fn ask(what: impl FnOnce(&mut Asked)) {
+    static WORKER: Once = Once::new();
+    WORKER.call_once(|| { std::thread::spawn(work); });
+    if let Ok(mut asked) = ASKED.lock() {
+        what(&mut asked);
+        WAKE.notify_one();
+    }
+}
+
+/// The one thread that talks to Windows about notifications, one thing at a time: what was
+/// dismissed is taken out before the next read.
+fn work() {
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+    }
+    let mut listener: Option<UserNotificationListener> = None;
+    // Each app's icon, once read.
+    let mut known: HashMap<String, Option<crate::menu::Pic>> = HashMap::new();
+    let mut before: Vec<Note> = Vec::new();
+    let mut slow_told = false;
+    loop {
+        let (remove, afresh, icons) = {
+            let Ok(asked) = ASKED.lock() else { return };
+            let Ok(mut asked) = WAKE.wait_while(asked, |a| !a.read && a.remove.is_empty()) else { return };
+            let remove = std::mem::take(&mut asked.remove);
+            if remove.is_empty() {
+                asked.read = false;
+                (remove, std::mem::take(&mut asked.afresh), asked.icons)
+            } else {
+                (remove, false, false)
             }
-            if initialized { unsafe { CoUninitialize(); } }
-        });
-        tx
-    });
-    let _ = QUEUE.send(job);
+        };
+        if listener.is_none() {
+            listener = UserNotificationListener::Current().ok();
+        }
+        if !remove.is_empty() {
+            if let Some(l) = &listener {
+                for &id in &remove { let _ = l.RemoveNotification(id); }
+            }
+            if let Ok(mut latest) = LATEST.lock() {
+                latest.leaving.retain(|id| !remove.contains(id));
+            }
+            continue;
+        }
+        let started = Instant::now();
+        // No second one is lined up by the docks while this one runs.
+        if let Ok(mut asked) = ASKED.lock() {
+            asked.rest_until = Some(started + Duration::from_secs(3600));
+        }
+        if afresh {
+            before.clear();
+        }
+        let result = listener.as_ref().map(|l| read(l, &before));
+        let took = started.elapsed();
+        if let Ok(mut asked) = ASKED.lock() {
+            asked.rest_until = Some(Instant::now() + rest_after(took));
+        }
+        if took.as_secs() >= 5 && !std::mem::replace(&mut slow_told, true) {
+            crate::health::log(&format!("Windows took {} s to list its notifications", took.as_secs()));
+        }
+        // It failed: what was read before still stands.
+        let Some(Ok((notes, toasts))) = result else {
+            listener = None;
+            continue;
+        };
+        update_alerts(toasts);
+        before = notes.clone().unwrap_or_default();
+        let Some(mut list) = notes else {
+            publish(None);
+            continue;
+        };
+        if !icons {
+            publish(Some(list));
+            continue;
+        }
+        // The list shows at once; icons not seen before follow.
+        give_icons(&mut list, &known);
+        publish(Some(list.clone()));
+        let mut found = false;
+        for note in &list {
+            if !note.aumid.is_empty() && !known.contains_key(&note.aumid) {
+                let pic = crate::apps::load_icon_now(&format!("{}{}", crate::apps::APPS_FOLDER, note.aumid), 64).map(Arc::new);
+                found |= pic.is_some();
+                known.insert(note.aumid.clone(), pic);
+            }
+        }
+        if found {
+            give_icons(&mut list, &known);
+            publish(Some(list));
+        }
+    }
+}
+
+/// Makes a finished read the list everything goes by, and tells the panel if it changed.
+fn publish(notes: Option<Vec<Note>>) {
+    let Ok(mut latest) = LATEST.lock() else { return };
+    let changed = latest.take_in(notes);
+    COUNT.store(latest.count(), Ordering::Relaxed);
+    drop(latest);
+    let tell = ASKED.lock().ok().and_then(|a| a.tell);
+    if changed && let Some((window, message)) = tell {
+        unsafe { let _ = PostMessageW(HWND(window as *mut _), message, WPARAM(0), LPARAM(0)); }
+    }
 }
 
 fn give_icons(list: &mut [Note], known: &HashMap<String, Option<crate::menu::Pic>>) {
@@ -108,15 +223,6 @@ fn give_icons(list: &mut [Note], known: &HashMap<String, Option<crate::menu::Pic
     }
 }
 
-fn invalidate_read() -> usize {
-    let version = READ_VERSION.fetch_add(1, Ordering::AcqRel) + 1;
-    if let Ok(mut result) = RESULT.lock() { *result = None; }
-    version
-}
-
-/// How many notifications are in the notification centre, as last read (for the dot on the
-/// dock's clock).
-static COUNT: AtomicUsize = AtomicUsize::new(0);
 // Keep only identity and arrival time. Windows can replace a toast under the same ID.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 struct Toast {
@@ -230,114 +336,76 @@ fn update_alerts(next: Vec<Toast>) {
     }
 }
 
-static COUNTING: AtomicBool = AtomicBool::new(false);
-
 /// How many notifications there are, as last read.
 pub fn count() -> usize {
     COUNT.load(Ordering::Relaxed)
 }
 
-/// Counts the notifications again in the background (each dock asks every few seconds; one
-/// count serves them all). One worker thread does every count, keeping Windows' listener.
+/// Reads the notifications again in the background, unless that was just done (each dock asks
+/// every few seconds; one read serves them all).
 pub fn recount() {
-    static ASK: Mutex<Option<std::sync::mpsc::Sender<()>>> = Mutex::new(None);
-    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-    if let Ok(mut last) = LAST.lock() {
-        if last.is_some_and(|t| t.elapsed().as_millis() < 4000) {
-            return;
-        }
-        *last = Some(std::time::Instant::now());
-    }
-    if COUNTING.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    let Ok(mut ask) = ASK.lock() else { return };
-    if ask.as_ref().is_none_or(|tx| tx.send(()).is_err()) {
-        let (tx, rx) = std::sync::mpsc::channel::<()>();
-        let _ = tx.send(());
-        *ask = Some(tx);
-        std::thread::spawn(move || {
-            unsafe {
-                let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
-            }
-            let mut listener: Option<UserNotificationListener> = None;
-            while rx.recv().is_ok() {
-                let n = (|| -> Result<usize> {
-                    if listener.is_none() {
-                        listener = Some(UserNotificationListener::Current()?);
-                    }
-                    let l = listener.as_ref().expect("just set");
-                    if l.GetAccessStatus()? != UserNotificationListenerAccessStatus::Allowed {
-                        update_alerts(Vec::new());
-                        return Ok(0);
-                    }
-                    let items = l.GetNotificationsAsync(NotificationKinds::Toast)?.get()?;
-                    let total = items.Size()? as usize;
-                    let mut next = Vec::new();
-                    for toast in items {
-                        if let (Ok(app),Ok(id)) = (toast.AppInfo().and_then(|i|i.AppUserModelId()), toast.Id()) {
-                            let app = app.to_string().to_lowercase();
-                            if !app.is_empty() {
-                                let time = toast.CreationTime().map(|t| t.UniversalTime).unwrap_or(0);
-                                next.push(Toast { app, id, time });
-                            }
-                        }
-                    }
-                    update_alerts(next);
-                    Ok(total)
-                })();
-                if let Ok(n) = n {
-                    COUNT.store(n, Ordering::Relaxed);
-                }
-                COUNTING.store(false, Ordering::Release);
-            }
-        });
-    }
+    ask(|a| a.read |= a.rest_until.is_none_or(|t| Instant::now() >= t));
 }
 
-/// Reads the notifications in the background, then posts `msg` to `hwnd`; the result is in
-/// [`take`]. `icons`: with each app's icon (which may arrive in a second message).
+/// Reads the notifications again now, in the background. From then on `msg` is posted to `hwnd`
+/// whenever the list has changed; [`newer`] has it. `icons`: with each app's icon (which may
+/// arrive in a second message).
 pub fn fetch(hwnd: HWND, msg: u32, icons: bool) {
-    enqueue(CalendarJob::Read { window: hwnd.0 as isize, message: msg, version: invalidate_read(), icons });
+    ask(|a| (a.read, a.afresh, a.icons, a.tell) = (true, true, icons, Some((hwnd.0 as isize, msg))));
 }
 
-/// The finished read, if there is one.
-pub fn take() -> Option<Option<Vec<Note>>> {
-    RESULT.lock().ok().and_then(|mut r| r.take())
+/// The list as last read and its version, if that isn't the version `seen`. None inside: Windows
+/// doesn't allow reading them.
+pub fn newer(seen: usize) -> Option<(usize, Option<Vec<Note>>)> {
+    let latest = LATEST.lock().ok()?;
+    (latest.version != seen).then(|| (latest.version, latest.notes.clone()))
 }
 
-fn read() -> Result<Option<Vec<Note>>> {
-    let listener = UserNotificationListener::Current()?;
+/// The notifications, newest first (None when not allowed), and what the alerts on the apps' icons
+/// go by. Those in `before` are taken from there rather than picked apart again.
+fn read(listener: &UserNotificationListener, before: &[Note]) -> Result<(Option<Vec<Note>>, Vec<Toast>)> {
     if listener.GetAccessStatus()? != UserNotificationListenerAccessStatus::Allowed {
-        return Ok(None);
+        return Ok((None, Vec::new()));
     }
     let list = listener.GetNotificationsAsync(NotificationKinds::Toast)?.get()?;
-    let mut notes: Vec<(i64, Note)> = Vec::new();
+    let (mut notes, mut toasts) = (Vec::new(), Vec::new());
     for n in list {
-        if let Some(note) = to_note(&n) {
-            notes.push(note);
+        let Ok(id) = n.Id() else { continue };
+        let time = n.CreationTime().map(|t| t.UniversalTime).unwrap_or(0);
+        let old = before.iter().find(|b| time != 0 && (b.id, b.time) == (id, time));
+        let note = match old {
+            Some(old) => Some(Note { when: when(time), ..old.clone() }),
+            None => to_note(&n, id, time),
+        };
+        // (One with nothing to show still counts for its app's icon.)
+        let app = note.as_ref().map_or_else(|| app_of(&n).1, |note| note.aumid.clone()).to_lowercase();
+        if !app.is_empty() {
+            toasts.push(Toast { app, id, time });
         }
+        notes.extend(note);
     }
-    // Newest first.
-    notes.sort_by(|a, b| b.0.cmp(&a.0));
-    Ok(Some(notes.into_iter().map(|(_, n)| n).collect()))
+    notes.sort_by_key(|n| std::cmp::Reverse(n.time));
+    Ok((Some(notes), toasts))
 }
 
-fn to_note(n: &UserNotification) -> Option<(i64, Note)> {
-    let id = n.Id().ok()?;
-    let (app, aumid) = match n.AppInfo() {
+/// The name and id of the app a notification came from, as far as Windows knows them.
+fn app_of(n: &UserNotification) -> (String, String) {
+    match n.AppInfo() {
         Ok(info) => (
             info.DisplayInfo().and_then(|d| d.DisplayName()).map(|s| s.to_string()).unwrap_or_default(),
             info.AppUserModelId().map(|s| s.to_string()).unwrap_or_default(),
         ),
         Err(_) => (String::new(), String::new()),
-    };
+    }
+}
+
+fn to_note(n: &UserNotification, id: u32, time: i64) -> Option<Note> {
+    let (app, aumid) = app_of(n);
     let binding = n.Notification().ok()?.Visual().ok()?.GetBinding(&KnownNotificationBindings::ToastGeneric().ok()?).ok()?;
     let lines: Vec<String> = binding.GetTextElements().ok()?.into_iter().filter_map(|t| t.Text().ok().map(|s| s.to_string())).filter(|s| !s.trim().is_empty()).collect();
     let title = lines.first().cloned().unwrap_or_else(|| app.clone());
     let body = lines.iter().skip(1).map(|s| s.replace(['\r', '\n'], " ")).collect::<Vec<_>>().join(" ");
-    let time = n.CreationTime().map(|t| t.UniversalTime).unwrap_or(0);
-    Some((time, Note { id, app, aumid, title, body, when: when(time), time, icon: None }))
+    Some(Note { id, app, aumid, title, body, when: when(time), time, icon: None })
 }
 
 /// How long ago a notification came, in short: "Now", "32m ago", "5h ago", "Yesterday", "3d ago".
@@ -433,9 +501,11 @@ pub fn dismiss(id: u32) {
 
 /// Only remove the notifications present when clicked. New arrivals may be queued behind them.
 pub fn clear_all(ids: &[u32]) {
-    invalidate_read();
-    let _ = COUNT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(ids.len())));
-    enqueue(CalendarJob::Remove(ids.to_vec()));
+    if let Ok(mut latest) = LATEST.lock() {
+        latest.dismiss(ids);
+        COUNT.store(latest.count(), Ordering::Relaxed);
+    }
+    ask(|a| a.remove.extend(ids));
 }
 
 /// Opens the app a notification came from, or for one of Windows' own senders the place it's
@@ -579,5 +649,45 @@ fn startup_history_is_quiet_but_first_new_toast_jumps() {
         assert_eq!(alerts.indicator(&["mail"]), if existing { Alert::History } else { Alert::Quiet });
         alerts.update(vec![toast(2)]);
         assert_eq!(alerts.indicator(&["mail"]), Alert::Pending);
+    }
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::*;
+
+    fn list(ids: &[u32]) -> Option<Vec<Note>> {
+        Some(ids.iter().map(|&id| Note { id, time: id as i64, ..Default::default() }).collect())
+    }
+
+    #[test]
+    fn the_dot_and_the_panel_go_by_the_same_list() {
+        let mut latest = Latest::default();
+        assert_eq!((latest.count(), latest.version), (0, 0));
+        // Even an empty first read is news; the same list again isn't.
+        assert!(latest.take_in(list(&[])) && !latest.take_in(list(&[])));
+        assert!(latest.take_in(list(&[3, 2, 1])) && !latest.take_in(list(&[3, 2, 1])));
+        assert_eq!((latest.count(), latest.version), (3, 2));
+        // As many, but not the same ones.
+        assert!(latest.take_in(list(&[4, 3, 2])));
+        // No longer allowed: nothing to show, and no dot.
+        assert!(latest.take_in(None) && !latest.take_in(None));
+        assert_eq!(latest.count(), 0);
+    }
+
+    #[test]
+    fn a_slow_read_does_not_bring_back_what_was_dismissed() {
+        let mut latest = Latest::default();
+        latest.take_in(list(&[3, 2, 1]));
+        latest.dismiss(&[2]);
+        assert_eq!(latest.count(), 2);
+        assert!(!latest.take_in(list(&[3, 2, 1])));
+        assert!(latest.take_in(list(&[4, 3, 2, 1])));
+        assert_eq!(latest.notes.unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), [4, 3, 1]);
+    }
+
+    #[test]
+    fn a_slow_windows_is_asked_less_often() {
+        assert_eq!([0, 2, 18, 300].map(|s| rest_after(Duration::from_secs(s)).as_secs()), [4, 4, 18, 30]);
     }
 }
