@@ -1515,17 +1515,17 @@ impl Quick {
 
     fn layout_from(&mut self, old: Option<RECT>) -> bool {
         let soft = crate::settings::soft_look();
-        if soft != self.soft {
-            // (A submenu is measured for the look it was opened in.)
-            self.sub = None;
-        }
-        self.soft = soft;
         self.sliders = self.wanted_sliders();
         unsafe {
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             if !GetMonitorInfoW(MonitorFromRect(&self.zone, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
                 return false;
             }
+            if soft != self.soft {
+                // (A submenu is measured for the look it was opened in.)
+                self.sub = None;
+            }
+            self.soft = soft;
             let screen = mi.rcMonitor;
             let dpi = crate::dock::flyout_dpi(self.zone);
             let (width, height) = crate::dock::flyout_space(self.zone, self.dock_top, screen, dpi);

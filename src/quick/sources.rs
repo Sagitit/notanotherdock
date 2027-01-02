@@ -427,18 +427,22 @@ fn sessions() -> Result<Vec<(u32, ISimpleAudioVolume)>> {
     }
 }
 
-/// A program's icon, read once: each look at the sound is on a thread of its own, which forgets.
+/// A program's icon, read again only when its file changed: each look at the sound is on a thread of
+/// its own, which forgets.
 fn icon_of(exe: &str) -> Option<Icon> {
-    static ICONS: Mutex<Vec<(String, Icon)>> = Mutex::new(Vec::new());
-    if let Some(had) = ICONS.lock().ok()?.iter().find(|i| i.0 == exe) {
-        return Some(had.1.clone());
+    static ICONS: Mutex<Vec<(String, crate::apps::IconStamp, Icon)>> = Mutex::new(Vec::new());
+    let stamp = crate::apps::icon_stamp(exe);
+    // (Held while it's read: two looks at once don't both read it.)
+    let mut all = ICONS.lock().ok()?;
+    if let Some(had) = all.iter().find(|i| i.0 == exe && i.1 == stamp) {
+        return Some(had.2.clone());
     }
     let icon = std::sync::Arc::new(crate::apps::load_icon(exe, 32)?);
-    let mut all = ICONS.lock().ok()?;
+    all.retain(|i| i.0 != exe);
     if all.len() >= 32 {
         all.remove(0);
     }
-    all.push((exe.to_string(), icon.clone()));
+    all.push((exe.to_string(), stamp, icon.clone()));
     Some(icon)
 }
 
