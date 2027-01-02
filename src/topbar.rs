@@ -1935,7 +1935,7 @@ impl Bar {
         // (On a window's colours there's nothing behind for glass to bend: flat capsules.)
         let mut glass: Vec<(WidgetId, [f32; 4], f32)> = Vec::new();
         let moving = crate::cards::motion::now();
-        let mut skies = false;
+        let mut sky = None;
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
             let mut off = POINT::default();
@@ -1974,7 +1974,7 @@ impl Bar {
                             let r = D2D_RECT_F { left: pill.rect.left / s, top: pill.rect.top / s, right: pill.rect.right / s, bottom: pill.rect.bottom / s };
                             let light = !coloured && self.shown.ink;
                             pen.rounded(r, pill.radiusX / s, || crate::cards::motion::weather(&pen, code, day, r, at, light))?;
-                            skies = true;
+                            sky = Some(code);
                         }
                         brush.SetColor(&rim);
                         ctx.DrawRoundedRectangle(&crate::gfx::ring(pill.rect, pill.radiusX, 1.0), &brush, 1.0, None);
@@ -2071,8 +2071,8 @@ impl Bar {
             result?;
         }
         unsafe {
-            if skies {
-                SetTimer(self.hwnd, TIMER_SKY, SKY_MS, None);
+            if let Some(code) = sky {
+                SetTimer(self.hwnd, TIMER_SKY, crate::cards::motion::pace(code, SKY_MS), None);
             } else {
                 let _ = KillTimer(self.hwnd, TIMER_SKY);
             }

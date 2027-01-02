@@ -462,8 +462,9 @@ impl Widget for WeatherWidget {
         self.lively
     }
 
-    fn drifts(&self) -> bool {
-        true
+    /// (A sky behind words only drifts, so half as many pictures a second do.)
+    fn sway_pace(&self, usual: u32) -> u32 {
+        self.look.now.map_or(2 * usual, |w| crate::cards::motion::pace(w.code, 2 * usual))
     }
 
     fn draw(&mut self, ctx: &Ctx, surface: &CompositionDrawingSurface) -> Result<Drawn> {

@@ -648,6 +648,11 @@ impl Shelf {
         Ok(piece)
     }
 
+    /// How long (ms) until the next picture of the sky, where `usual` is how long it mostly takes.
+    pub fn sky_pace(&self, usual: u32) -> u32 {
+        self.facts.weather.as_ref().map_or(usual, |w| crate::cards::motion::pace(w.code, usual))
+    }
+
     /// The next picture of the sky on a weather card.
     pub fn sky(&mut self, at: &At) {
         if self.facts.weather.is_err() || crate::cards::motion::now().is_none() {

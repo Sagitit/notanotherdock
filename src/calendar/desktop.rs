@@ -868,6 +868,8 @@ struct Card {
     /// Its liquid: knocked about as the card is, and how it's drawn right now.
     slosh: crate::widgets::slosh::Slosh,
     moving: crate::cards::win::desk::Moving,
+    /// How often (ms) what moves on it is drawn now (0: nothing does).
+    every: u32,
     born: std::time::Instant,
     /// What it's drawn from while something on it moves. None: not drawn yet, or changed since.
     layers: Option<Layers>,
@@ -1004,9 +1006,18 @@ impl Card {
     /// Starts or stops drawing it many times a second: only while something on it moves and it can
     /// be seen.
     fn keep_moving(&mut self, cfg: &Config, seen: bool) {
+        let moves = self.pull.is_none() && self.sway(cfg) && seen;
+        let every = match &self.facts.weather {
+            _ if !moves => 0,
+            Ok(w) if self.kind == Kind::Weather => crate::cards::motion::pace(w.code, SKY_MS),
+            _ => LIVELY_MS,
+        };
+        // (Setting a timer that runs would start its wait again.)
+        if every == std::mem::replace(&mut self.every, every) {
+            return;
+        }
         unsafe {
-            if self.pull.is_none() && self.sway(cfg) && seen {
-                let every = if self.kind == Kind::Weather { SKY_MS } else { LIVELY_MS };
+            if every > 0 {
                 SetTimer(self.hwnd, TIMER_LIVELY, every, None);
             } else {
                 let _ = KillTimer(self.hwnd, TIMER_LIVELY);
@@ -1029,6 +1040,7 @@ impl Card {
             }
         }
         if !going {
+            self.every = 0;
             unsafe {
                 let _ = KillTimer(self.hwnd, TIMER_LIVELY);
             }
@@ -1260,7 +1272,7 @@ pub(crate) fn sync(engine: &Rc<Engine>, cfg: &Config) {
                 None => {
                     let Some(hwnd) = window(WINDOW_EX_STYLE(0)) else { continue };
                     made = true;
-                    d.cards.push(Card { hwnd, kind: tile.kind, size: tile.size, saved: (x, y), at, s, facts: no_facts(), readers: Vec::new(), drawn: None, grow: None, corner: Corner::Off, pull: None, slosh: Default::default(), moving: Default::default(), born: std::time::Instant::now(), layers: None });
+                    d.cards.push(Card { hwnd, kind: tile.kind, size: tile.size, saved: (x, y), at, s, facts: no_facts(), readers: Vec::new(), drawn: None, grow: None, corner: Corner::Off, pull: None, slosh: Default::default(), moving: Default::default(), every: 0, born: std::time::Instant::now(), layers: None });
                     d.cards.len() - 1
                 }
             };

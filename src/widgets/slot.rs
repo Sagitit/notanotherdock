@@ -99,6 +99,8 @@ pub struct WidgetSlot {
     /// may be now, if that's less (see `widgets::share`).
     pub want: (f32, Option<f32>),
     pub squeezed: Option<f32>,
+    /// When it last swayed (see `sways`).
+    pub swayed: std::time::Instant,
 }
 
 /// See `WidgetSlot::ground`: its colours, the glass's corner, and its line's strength and width.
@@ -123,6 +125,15 @@ impl WidgetSlot {
     /// It gently moves by itself (see `Widget::lively`), where that can be seen.
     pub fn sways(&self) -> bool {
         self.room && self.widget.lively()
+    }
+
+    /// It sways, and its next picture is due. On battery each widget keeps to its own pace, however
+    /// often the others on the dock are drawn.
+    pub fn sway_due(&self, usual: u32) -> bool {
+        let pace = self.widget.sway_pace(usual);
+        // (A timer may come a little early.)
+        let waited = || self.swayed.elapsed() + std::time::Duration::from_millis(10);
+        self.sways() && (pace <= usual || !crate::power::on_battery() || waited().as_millis() >= pace as u128)
     }
 
     /// The same for what's drawn with every frame (see `Widget::quick`).
