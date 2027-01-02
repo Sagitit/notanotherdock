@@ -24,6 +24,10 @@ pub enum Plan {
     Looks { light: u32, dark: u32 },
 }
 
+/// Hours from noon that a file's pictures go by, on its morning and its evening side: sunrise and
+/// sunset, and the sun 6 and 12 degrees under the horizon (first and last light, and real night).
+const DAY: [(f64, [f64; 2]); 3] = [(-0.833, [5.5, 6.0]), (-6.0, [7.0, 7.5]), (-12.0, [8.5, 9.0])];
+
 /// What decides which picture shows now.
 #[derive(Clone, Copy)]
 pub struct Now {
@@ -33,7 +37,43 @@ pub struct Now {
     pub day: f64,
     /// Latitude and longitude.
     pub place: (f64, f64),
+    /// Whether the place is known. If not, it's only a guess from the clock.
+    pub known: bool,
     pub dark: bool,
+}
+
+impl Now {
+    fn later(self, secs: u64) -> Now {
+        Now { unix: self.unix + secs, day: (self.day + secs as f64 / 86_400.0).rem_euclid(1.0), ..self }
+    }
+
+    /// The time of day to look up in a file that goes by the clock. Such files are drawn for one
+    /// day, with the sun up at about 6:30 and down at 6. So that the evening's picture isn't still
+    /// there at night in winter, or up long before the evening in summer, the real day is stretched
+    /// onto that one. The clock itself where the place isn't known or the sun doesn't rise or set.
+    fn file_day(&self) -> f64 {
+        if !self.known {
+            return self.day;
+        }
+        let (dec, hour) = sky(self.unix, self.place.1);
+        let hour = (hour.to_degrees() + 180.0).rem_euclid(360.0) - 180.0;
+        let (lat, evening) = (self.place.0.to_radians(), hour >= 0.0);
+        // How far from noon (in degrees of the earth's turn) the sun gets to each height.
+        let reach = |height: f64| (height.to_radians().sin() - lat.sin() * dec.sin()) / (lat.cos() * dec.cos());
+        if !(-1.0..=1.0).contains(&reach(DAY[0].0)) {
+            return self.day;
+        }
+        let (mut from, mut file) = (0.0, 0.0);
+        let steps = DAY.iter().map(|(height, at)| (reach(*height).clamp(-1.0, 1.0).acos().to_degrees(), at[evening as usize]));
+        for (to, at) in steps.chain([(180.0, 12.0)]) {
+            if hour.abs() <= to && to > from {
+                let off = file + (at - file) * (hour.abs() - from) / (to - from);
+                return ((12.0 + if evening { off } else { -off }) / 24.0).rem_euclid(1.0);
+            }
+            (from, file) = (to, at);
+        }
+        self.day
+    }
 }
 
 impl Plan {
@@ -55,7 +95,10 @@ impl Plan {
         match self {
             Plan::Plain => 0,
             // (Before the first time of the day, the last one is still up.)
-            Plan::Hours(at) => at.iter().rev().find(|x| x.0 <= now.day + 1e-9).or(at.last()).map_or(0, |x| x.1),
+            Plan::Hours(at) => {
+                let day = now.file_day();
+                at.iter().rev().find(|x| x.0 <= day + 1e-9).or(at.last()).map_or(0, |x| x.1)
+            }
             Plan::Sun(at) => {
                 let here = direction(sun(now.unix, now.place));
                 let near = |x: &(f64, f64, u32)| direction((x.0, x.1)).iter().zip(here).map(|(a, b)| a * b).sum::<f64>();
@@ -79,16 +122,16 @@ impl Plan {
     pub fn next(&self, now: Now) -> Option<u64> {
         match self {
             Plan::Plain | Plan::Looks { .. } => None,
-            Plan::Hours(at) => {
+            Plan::Hours(at) if !now.known => {
                 let up = self.frame(now);
                 at.iter()
                     .filter(|x| x.1 != up)
                     .map(|x| ((x.0 - now.day).rem_euclid(1.0) * 86_400.0).ceil() as u64 + 1)
                     .min()
             }
-            Plan::Sun(_) => {
+            Plan::Hours(_) | Plan::Sun(_) => {
                 let up = self.frame(now);
-                (1..=2 * 24 * 60).map(|m| m * 60).find(|&secs| self.frame(Now { unix: now.unix + secs, ..now }) != up)
+                (1..=2 * 24 * 60).map(|m| m * 60).find(|&secs| self.frame(now.later(secs)) != up)
             }
         }
     }
@@ -110,9 +153,9 @@ impl Plan {
     }
 }
 
-/// Where the sun is at `unix` seen from `place`: its height over the horizon and its compass
-/// direction from north, in degrees. (The astronomical almanac's short formula.)
-pub fn sun(unix: u64, (lat, lon): (f64, f64)) -> (f64, f64) {
+/// How far north the sun stands at `unix`, and how far past noon it is at longitude `lon`, in
+/// radians. (The astronomical almanac's short formula.)
+fn sky(unix: u64, lon: f64) -> (f64, f64) {
     let d = unix as f64 / 86_400.0 - 10_957.5;
     let g = (357.529 + 0.985_600_28 * d).to_radians();
     let q = 280.459 + 0.985_647_36 * d;
@@ -120,7 +163,13 @@ pub fn sun(unix: u64, (lat, lon): (f64, f64)) -> (f64, f64) {
     let e = (23.439 - 0.000_000_36 * d).to_radians();
     let ra = (e.cos() * l.sin()).atan2(l.cos());
     let dec = (e.sin() * l.sin()).asin();
-    let hour = ((18.697_374_558 + 24.065_709_824_419_08 * d) * 15.0 + lon).to_radians() - ra;
+    (dec, ((18.697_374_558 + 24.065_709_824_419_08 * d) * 15.0 + lon).to_radians() - ra)
+}
+
+/// Where the sun is at `unix` seen from `place`: its height over the horizon and its compass
+/// direction from north, in degrees.
+pub fn sun(unix: u64, (lat, lon): (f64, f64)) -> (f64, f64) {
+    let (dec, hour) = sky(unix, lon);
     let lat = lat.to_radians();
     let height = (lat.sin() * dec.sin() + lat.cos() * dec.cos() * hour.cos()).asin();
     let north = (-hour.sin()).atan2(dec.tan() * lat.cos() - lat.sin() * hour.cos());
@@ -305,7 +354,7 @@ impl List<'_> {
 mod tests {
     use super::*;
 
-    const NOON: Now = Now { unix: 1_782_205_200, day: 0.5, place: (31.95, 35.93), dark: false };
+    const NOON: Now = Now { unix: 1_782_205_200, day: 0.5, place: (31.95, 35.93), known: false, dark: false };
 
     #[test]
     fn our_own_test_files_are_read() {
@@ -339,6 +388,50 @@ mod tests {
         assert_eq!(p.frame(Now { day: 0.1, ..NOON }), 3);
         assert_eq!(p.next(NOON), Some(21_601));
         assert_eq!(p.cover(), 2);
+    }
+
+    #[test]
+    fn a_clock_files_evening_ends_when_it_is_dark_outside() {
+        // The site's Saltwater: sunset from 17:45, night from 19:30.
+        let p = Plan::Hours([0.0, 5.0, 6.5, 8.5, 11.0, 15.5, 17.75, 19.5].iter().enumerate().map(|(i, h)| (h / 24.0, i as u32)).collect());
+        // `unix` at midnight UTC, and how far ahead the clock is.
+        let at = |midnight: u64, ahead: f64, place, time: f64| Now {
+            unix: (midnight as f64 + (time - ahead) * 3600.0) as u64,
+            day: time / 24.0,
+            place,
+            known: true,
+            dark: false,
+        };
+        // 2 January 2027 in Amman: the sun rises at 7:38 and sets at 17:45.
+        let amman = |time| at(1_798_848_000, 3.0, (31.95, 35.93), time);
+        let seen: Vec<_> = [1.0, 7.4, 8.0, 12.5, 17.0, 17.75, 18.3, 18.63].iter().map(|&t| p.frame(amman(t))).collect();
+        assert_eq!(seen, [0, 1, 2, 4, 5, 6, 7, 7]);
+        assert_eq!(p.frame(Now { known: false, ..amman(18.63) }), 6);
+        // The next change is found, and is a change.
+        let wait = p.next(amman(17.75)).unwrap();
+        assert!((10 * 60..45 * 60).contains(&wait), "{wait}");
+        assert_eq!(p.frame(amman(17.75).later(wait)), 7);
+        // 21 June 2027: still day at 18:30, and night at 21:00.
+        let june = |time| at(1_813_536_000, 3.0, (31.95, 35.93), time);
+        assert_eq!([12.5, 18.5, 19.7, 21.0].map(|t| p.frame(june(t))), [4, 5, 6, 7]);
+        // South of the equator it's summer in January (Sydney, sunset at 20:10).
+        let sydney = |time| at(1_798_848_000, 11.0, (-33.87, 151.21), time);
+        assert_eq!([13.0, 18.0, 20.1, 21.5].map(|t| p.frame(sydney(t))), [4, 5, 6, 7]);
+        // The sun doesn't rise: the clock decides.
+        let north = at(1_798_848_000, 1.0, (78.2, 15.6), 12.0);
+        assert_eq!(p.frame(north), 4);
+        // Through a whole day every picture has its turn, in order.
+        for (midnight, place) in [(1_798_848_000, (31.95, 35.93)), (1_813_536_000, (59.3, 18.1)), (1_798_848_000, (-33.87, 151.21))] {
+            let mut now = Now { unix: midnight, day: 0.0, place, known: true, dark: false };
+            let mut turns = 0;
+            let end = now.unix + 86_400;
+            while let Some(wait) = p.next(now) {
+                now = now.later(wait);
+                if now.unix > end { break }
+                turns += 1;
+            }
+            assert!((7..=8).contains(&turns), "{place:?} {turns}");
+        }
     }
 
     #[test]
