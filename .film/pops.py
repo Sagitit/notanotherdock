@@ -46,6 +46,7 @@ def start(look, on=True):
     Image.fromarray(a.clip(0, 255).astype("uint8")).save(r"D:\wall.bmp"); u.SystemParametersInfoW(20, 0, r"D:\wall.bmp", 3)
     key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
     for v in ("AppsUseLightTheme", "SystemUsesLightTheme"): winreg.SetValueEx(key, v, 0, winreg.REG_DWORD, int(light))
+    winreg.SetValueEx(key, "EnableTransparency", 0, winreg.REG_DWORD, 1)
     c = dict(base, window_previews=False, glass_theme="light" if light else "dark", theme="light" if light else "dark", show_in_recordings=True, move_hint_seen=True, own_popups=on,
              background_color="liquid" if kind == "liquid" else kind, language="ar" if "ar" in more else "en", dock_edge="right" if "right" in more else "bottom")
     json.dump(c, open(cfgd + r"\config.json", "w", encoding="utf-8"))

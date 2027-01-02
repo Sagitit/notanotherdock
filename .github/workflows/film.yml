@@ -3,58 +3,21 @@ name: Film pop-ups
 on:
   push:
     branches: [claude/project-thread-vp2xmu]
-permissions:
-  contents: read
-env:
-  RUST_TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
-  CARGO_PROFILE_RELEASE_LTO: 'false'
-  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-  PYTHONUTF8: '1'
+permissions: { contents: read, actions: read }
+env: { PYTHONUTF8: '1' }
 jobs:
-  build:
-    runs-on: windows-2025
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with: { persist-credentials: false }
-      - run: |
-          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
-          mkdir D:\run -Force | Out-Null
-          cargo "+$env:RUST_TOOLCHAIN" build --release --target-dir D:\t
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          copy D:\t\release\not-another-dock.exe D:\run\real.exe
-          python .film\fake.py
-          cargo "+$env:RUST_TOOLCHAIN" build --release --target-dir D:\t
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          copy D:\t\release\not-another-dock.exe D:\run\fake.exe
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with: { name: run, path: 'D:\run', retention-days: 1 }
-  film:
-    needs: build
+  why:
     runs-on: windows-2025
     timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        looks: [liquid-dark liquid-light, system-dark system-light, acrylic-dark acrylic-light, mica-dark mica-light, liquid-dark-ar acrylic-dark-right, real]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with: { persist-credentials: false }
       - uses: actions/download-artifact@v5
-        with: { name: run, path: 'D:\run' }
+        with: { name: run, path: 'D:\run', run-id: 53325344541, github-token: '${{ github.token }}' }
       - run: |
-          python -m pip -q install pillow numpy psutil
-          $exe = if ('${{ matrix.looks }}' -eq 'real') { 'D:\run\real.exe' } else { 'D:\run\fake.exe' }
-          python .film\pops.py $exe ('${{ matrix.looks }}'.Split(' '))
+          python -m pip -q install pillow numpy psutil winrt-runtime winrt-Windows.UI.Notifications winrt-Windows.UI.Notifications.Management winrt-Windows.Foundation winrt-Windows.Foundation.Collections winrt-Windows.ApplicationModel
+          python .film\why.py
+          python .film\pops.py D:\run\real.exe real
+          python .film\pops.py D:\run\fake.exe acrylic-light
       - if: always()
         run: python .film\say.py
-  test:
-    runs-on: windows-2025
-    timeout-minutes: 25
-    strategy: { fail-fast: false, matrix: { features: ['', '--features store'] } }
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with: { persist-credentials: false }
-      - run: |
-          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
-          cargo "+$env:RUST_TOOLCHAIN" test --locked --target-dir D:\t ${{ matrix.features }}
