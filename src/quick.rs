@@ -13,6 +13,7 @@ mod soft;
 mod profiles;
 mod sources;
 mod sub;
+mod win_sub;
 mod windows_grid;
 pub(crate) use soft::Carry;
 
@@ -2834,7 +2835,7 @@ impl Quick {
                 // Footer: battery, editing the tiles, settings and power actions.
                 let fy = self.foot_y() * s;
                 let footer = D2D_RECT_F { left: 0.0, top: fy, right: W * s, bottom: self.height() * s };
-                ctx.FillRectangle(&footer, &brush(if dark { 0.04 } else { 0.03 })?);
+                ctx.FillRectangle(&footer, &ctx.CreateSolidColorBrush(&win_sub::strip_tone(dark), None)?);
                 ctx.FillRectangle(&D2D_RECT_F { left: 0.0, top: fy, right: W * s, bottom: fy + 1.0 }, &brush(0.08)?);
                 if let Some((pct, plugged)) = self.battery() {
                     let br = self.rect(Hit::Battery);

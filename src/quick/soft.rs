@@ -723,17 +723,55 @@ impl Pen<'_> {
         symbols::draw(self.ctx, symbol, r, size * self.s, &self.brush(c)?.cast()?)
     }
 
+    /// One of Windows' own signs, in the middle of `r`.
+    pub(super) fn glyph(&self, sign: &str, r: D2D_RECT_F, size: f32, c: D2D1_COLOR_F) -> Result<()> {
+        self.set(sign, r, w!("Segoe Fluent Icons"), Type { size, bold: false, centred: true }, DWRITE_TEXT_ALIGNMENT_CENTER, false, c)
+    }
+
+    /// Words that end at the right of `r`.
+    pub(super) fn ending(&self, t: &str, r: D2D_RECT_F, look: Type, c: D2D1_COLOR_F) -> Result<()> {
+        self.set(t, r, w!("Segoe UI Variable Text"), look, DWRITE_TEXT_ALIGNMENT_TRAILING, false, c)
+    }
+
+    /// Words from the top of `r` on, on as many lines as they need.
+    pub(super) fn passage(&self, t: &str, r: D2D_RECT_F, look: Type, c: D2D1_COLOR_F) -> Result<()> {
+        self.set(t, r, w!("Segoe UI Variable Text"), look, DWRITE_TEXT_ALIGNMENT_LEADING, true, c)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn set(&self, t: &str, r: D2D_RECT_F, font: PCWSTR, look: Type, align: DWRITE_TEXT_ALIGNMENT, lines: bool, c: D2D1_COLOR_F) -> Result<()> {
+        unsafe {
+            let fmt = self.write.text_format(font, None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, look.size * self.s, crate::lang::locale())?;
+            fmt.SetTextAlignment(align)?;
+            fmt.SetParagraphAlignment(if lines { DWRITE_PARAGRAPH_ALIGNMENT_NEAR } else { DWRITE_PARAGRAPH_ALIGNMENT_CENTER })?;
+            fmt.SetWordWrapping(if lines { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP })?;
+            let wide: Vec<u16> = t.encode_utf16().collect();
+            self.ctx.say(&wide, &fmt, &r, &self.brush(c)?, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        }
+        Ok(())
+    }
+
+    /// An app's icon, over all of `r`.
+    pub(super) fn picture(&self, icon: &(Vec<u8>, u32, u32), r: D2D_RECT_F) -> Result<()> {
+        let (px, w, h) = icon;
+        if px.len() != *w as usize * *h as usize * 4 || px.is_empty() {
+            return Ok(());
+        }
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            colorContext: std::mem::ManuallyDrop::new(None),
+        };
+        let bitmap = unsafe { self.ctx.CreateBitmap(D2D_SIZE_U { width: *w, height: *h }, Some(px.as_ptr().cast()), w * 4, &props)? };
+        self.ctx.show_bitmap(&bitmap, Some(&r), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None);
+        Ok(())
+    }
+
     /// How wide `t` is set in `look`, in pixels.
     pub(super) fn width(&self, t: &str, look: Type) -> f32 {
-        unsafe {
-            let weight = if look.bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
-            let wide: Vec<u16> = t.encode_utf16().collect();
-            let mut said = Default::default();
-            self.write.text_format(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, look.size * self.s, crate::lang::locale())
-                .and_then(|fmt| self.write.CreateTextLayout(&wide, &fmt, 4000.0, 100.0))
-                .and_then(|l| l.GetMetrics(&mut said))
-                .map_or(0.0, |()| said.width)
-        }
+        text_width(self.write, t, look, self.s)
     }
 
     pub(super) fn text(&self, t: &str, r: D2D_RECT_F, look: Type, c: D2D1_COLOR_F) -> Result<()> {
@@ -753,6 +791,18 @@ impl Pen<'_> {
             self.ctx.say(&wide, &fmt, &r, &self.brush(c)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
         }
         Ok(())
+    }
+}
+
+fn text_width(write: &IDWriteFactory, t: &str, look: Type, s: f32) -> f32 {
+    unsafe {
+        let weight = if look.bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
+        let wide: Vec<u16> = t.encode_utf16().collect();
+        let mut said = Default::default();
+        write.text_format(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, look.size * s, crate::lang::locale())
+            .and_then(|fmt| write.CreateTextLayout(&wide, &fmt, 4000.0, 100.0))
+            .and_then(|l| l.GetMetrics(&mut said))
+            .map_or(0.0, |()| said.width)
     }
 }
 
@@ -1317,6 +1367,11 @@ impl Quick {
         // (Laid down once this drawing is done: glass is drawn as well, and only one goes on at a time.)
         *self.pieces.borrow_mut() = pen.pieces.into_inner();
         Ok(())
+    }
+
+    /// How wide `t` is set in `look`, in pixels.
+    pub(super) fn measured(&self, t: &str, look: Type) -> f32 {
+        text_width(&self.dwrite, t, look, self.s)
     }
 
     pub(super) fn pen<'a>(&'a self, ctx: &'a ID2D1DeviceContext, lift: f32) -> Pen<'a> {
