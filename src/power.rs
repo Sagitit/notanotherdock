@@ -166,21 +166,31 @@ fn laptop() -> bool {
     *LAPTOP
 }
 
-/// [`follow_for`] this PC, now. Looked up at most every two seconds, so it can be asked for with
-/// every picture.
+/// [`follow_for`] this PC, now.
 pub fn follow() -> Follow {
-    thread_local!(static LAST: Cell<Option<(Instant, Follow)>> = const { Cell::new(None) });
+    now().0
+}
+
+/// Is this a laptop running from its battery?
+pub fn on_battery() -> bool {
+    now().1 == Supply::Battery
+}
+
+/// How this PC's glass may follow, and what it runs from. Looked up at most every two seconds, so
+/// it can be asked for with every picture.
+fn now() -> (Follow, Supply) {
+    thread_local!(static LAST: Cell<Option<(Instant, (Follow, Supply))>> = const { Cell::new(None) });
     if !laptop() {
-        return Follow::Screen;
+        return (Follow::Screen, Supply::PluggedIn);
     }
-    if let Some((_, follow)) = LAST.get().filter(|(at, _)| at.elapsed() < Duration::from_secs(2)) {
-        return follow;
+    if let Some((_, known)) = LAST.get().filter(|(at, _)| at.elapsed() < Duration::from_secs(2)) {
+        return known;
     }
     let mut status = SYSTEM_POWER_STATUS::default();
     let supply = unsafe { GetSystemPowerStatus(&mut status) }.ok().and_then(|_| Supply::from_line_status(status.ACLineStatus)).unwrap_or(Supply::PluggedIn);
     let follow = follow_for(true, supply, supply.read_mode().unwrap_or(Mode::Balanced), status.SystemStatusFlag == 1);
-    LAST.set(Some((Instant::now(), follow)));
-    follow
+    LAST.set(Some((Instant::now(), (follow, supply))));
+    (follow, supply)
 }
 
 type ReadMode = unsafe extern "system" fn(*mut GUID) -> u32;

@@ -12,6 +12,21 @@ pub fn now() -> Option<f32> {
         .then(|| START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32() % 3600.0)
 }
 
+/// How long (ms) until the sky of weather `code` is drawn again, where `usual` is how long it takes
+/// on a PC that's plugged in. On a laptop's battery it takes longer.
+pub fn pace(code: u32, usual: u32) -> u32 {
+    if crate::power::on_battery() { calm_pace(sign(code), usual) } else { usual }
+}
+
+/// On battery: what falls is quick, so it gets more pictures a second than what only drifts or glows.
+fn calm_pace(sky: Sign, usual: u32) -> u32 {
+    let calm = match sky {
+        Sign::Drizzle | Sign::Rain | Sign::Snow | Sign::Thunder => 133,
+        Sign::Clear | Sign::MostlyClear | Sign::PartlyCloudy | Sign::Cloudy | Sign::Fog => 250,
+    };
+    calm.max(usual)
+}
+
 /// A number from 0 to 1 that's always the same for particle `i`'s trait `k`.
 fn hash(i: usize, k: u32) -> f32 {
     let mut n = (i as u32).wrapping_mul(0x9E37_79B1) ^ k.wrapping_mul(0x85EB_CA6B);
@@ -179,6 +194,18 @@ fn scene(pen: &Pen, sky: Sign, day: bool, r: D2D_RECT_F, t: f32, light: bool, cl
         }
     }
     Ok(())
+}
+
+#[test]
+fn on_battery_the_sky_is_drawn_less_often() {
+    for usual in [66, 90, 100] {
+        for code in [0, 1, 2, 3, 45, 51, 61, 71, 95] {
+            assert!(calm_pace(sign(code), usual) > usual);
+        }
+        assert!(calm_pace(Sign::Rain, usual) < calm_pace(Sign::Cloudy, usual), "rain is quicker than clouds");
+    }
+    // Never more often than when plugged in.
+    assert_eq!(calm_pace(Sign::Rain, 500), 500);
 }
 
 #[test]

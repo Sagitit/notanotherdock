@@ -224,6 +224,7 @@ impl Dock {
             content_width: 0.0,
             want: (0.0, None),
             squeezed: None,
+            swayed: std::time::Instant::now(),
         })
     }
 
@@ -508,7 +509,8 @@ impl Dock {
             let mut grew = false;
             for i in 0..self.strip.slots.len() {
                 let w = &self.strip.slots[i];
-                if w.sways() && !w.widget.moving() {
+                if w.sway_due(LIVELY_MS) && !w.widget.moving() {
+                    self.strip.slots[i].swayed = std::time::Instant::now();
                     self.strip.slots[i].drawn.clear();
                     grew |= self.redraw_widget(i);
                 }
@@ -521,8 +523,7 @@ impl Dock {
 
     /// How long until the next picture of what gently moves.
     fn lively_ms(&self) -> u32 {
-        let slow = self.strip.slots.iter().all(|s| !s.sways() || s.widget.drifts());
-        if slow { 2 * LIVELY_MS } else { LIVELY_MS }
+        self.strip.slots.iter().filter(|s| s.sways()).map(|s| s.widget.sway_pace(LIVELY_MS)).min().unwrap_or(LIVELY_MS)
     }
 
     pub(super) fn look_again(&mut self, ms: u32) {
@@ -543,7 +544,11 @@ impl Dock {
         let mut grew = false;
         for i in 0..self.strip.slots.len() {
             let w = &self.strip.slots[i];
-            if w.widget.moving() || due && w.sways() {
+            let sways = due && w.sway_due(LIVELY_MS);
+            if w.widget.moving() || sways {
+                if sways {
+                    self.strip.slots[i].swayed = std::time::Instant::now();
+                }
                 self.strip.slots[i].drawn.clear();
                 grew |= self.redraw_widget(i);
             }

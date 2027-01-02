@@ -248,6 +248,8 @@ struct Calendar {
     win_h: f32,
     /// It hangs below its button (from the top bar) instead of standing on the dock.
     down: bool,
+    /// How often (ms) the sky on its weather card is drawn now.
+    sky_every: u32,
     /// How far above the window's lower edge the gallery ends (DIPs).
     under: f32,
     /// A card being swiped with the mouse, or springing back.
@@ -513,7 +515,8 @@ fn open(engine: &Rc<Engine>, zone: RECT, dock_top: i32, from: RECT, from_r: f32)
             unsafe {
                 SetTimer(c.hwnd, TIMER_FACTS, FACTS_EVERY_MS, None);
                 SetTimer(c.hwnd, TIMER_MOUSE, 50, None);
-                SetTimer(c.hwnd, TIMER_SKY, SKY_MS, None);
+                c.sky_every = c.shelf.sky_pace(SKY_MS);
+                SetTimer(c.hwnd, TIMER_SKY, c.sky_every, None);
             }
         }
         crate::notes::fetch(c.hwnd, WM_APP_NOTES, c.soft);
@@ -610,6 +613,7 @@ fn create(engine: &Rc<Engine>) -> Option<Calendar> {
             from_r: 0.0,
             win_h: 0.0,
             down: false,
+            sky_every: SKY_MS,
             under: 16.0,
             drag: None,
             back: None,
@@ -1593,7 +1597,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_TIMER if wp.0 == TIMER_SKY => {
-                with(|c| if c.soft && c.open { c.shelf_do(|b, at| b.sky(at)) });
+                with(|c| if c.soft && c.open {
+                    c.shelf_do(|b, at| b.sky(at));
+                    // (Plugged in or unplugged meanwhile, or other weather came.)
+                    let every = c.shelf.sky_pace(SKY_MS);
+                    if every != std::mem::replace(&mut c.sky_every, every) {
+                        SetTimer(c.hwnd, TIMER_SKY, every, None);
+                    }
+                });
                 LRESULT(0)
             }
             WM_NCHITTEST => match with(|c| if c.soft { (!c.holds(screen_point(lp))).then_some(LRESULT(HTTRANSPARENT as isize)) } else { c.stage.hit_test(lp) }) {
