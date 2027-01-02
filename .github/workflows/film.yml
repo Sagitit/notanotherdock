@@ -18,6 +18,5 @@ jobs:
           python -m pip -q install pillow numpy psutil winrt-runtime winrt-Windows.UI.Notifications winrt-Windows.UI.Notifications.Management winrt-Windows.Foundation winrt-Windows.Foundation.Collections winrt-Windows.ApplicationModel
           python .film\why.py
           python .film\pops.py D:\run\real.exe real
-          python .film\pops.py D:\run\fake.exe acrylic-light
       - if: always()
         run: python .film\say.py

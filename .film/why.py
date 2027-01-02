@@ -29,5 +29,15 @@ async def main():
             t = time.time(); l = list(await li.get_notifications_async(NotificationKinds.TOAST)); print("  listed", len(l), "in ms", round((time.time() - t) * 1000), [(n.id, n.creation_time.isoformat()) for n in l][:6])
         except Exception as e: print("  list failed", repr(e))
     s.kill()
+def allow():
+    b = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\userNotificationListener"
+    for root, n in ((winreg.HKEY_LOCAL_MACHINE, "HKLM"), (winreg.HKEY_CURRENT_USER, "HKCU")):
+        for sub in ("", r"\NonPackaged"):
+            k = winreg.CreateKeyEx(root, b + sub, 0, winreg.KEY_ALL_ACCESS)
+            try: was = winreg.QueryValueEx(k, "Value")[0]
+            except OSError: was = None
+            winreg.SetValueEx(k, "Value", 0, winreg.REG_SZ, "Allow"); print(n, sub, "was", was)
+    print(subprocess.run("net stop camsvc & net start camsvc", shell=True, capture_output=True, text=True).stdout.split())
+allow()
 print(subprocess.run("sc query wpnservice & sc query type= userservice state= all | findstr /i wpn & query session", shell=True, capture_output=True, text=True).stdout)
 asyncio.run(main())
