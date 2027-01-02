@@ -392,10 +392,39 @@ fn app_of(n: &UserNotification) -> (String, String) {
     match n.AppInfo() {
         Ok(info) => (
             info.DisplayInfo().and_then(|d| d.DisplayName()).map(|s| s.to_string()).unwrap_or_default(),
-            info.AppUserModelId().map(|s| s.to_string()).unwrap_or_default(),
+            info.AppUserModelId().map(|s| listed_id(&s.to_string())).unwrap_or_default(),
         ),
         Err(_) => (String::new(), String::new()),
     }
+}
+
+/// The id an app's windows, pins and place in the list of apps go by, for the one its
+/// notifications carry. Microsoft Edge sends them as a package that's in no list of apps (a
+/// website's may have its address after the "!"), while the browser itself goes by "MSEdge".
+fn listed_id(aumid: &str) -> String {
+    let family = aumid.split('!').next().unwrap_or_default().to_ascii_lowercase();
+    match family.as_str() {
+        "microsoft.microsoftedge.stable_8wekyb3d8bbwe" => "MSEdge".into(),
+        _ => aumid.into(),
+    }
+}
+
+#[test]
+fn a_notification_from_edge_belongs_to_the_browser_on_the_dock() {
+    for id in ["Microsoft.MicrosoftEdge.Stable_8wekyb3d8bbwe!App", "microsoft.microsoftedge.stable_8wekyb3d8bbwe!http://localhost:3001/"] {
+        assert_eq!(listed_id(id), "MSEdge");
+    }
+    // Everyone else keeps theirs, an app installed from Edge too.
+    for id in ["MSEdge", "Some.App_1234!App", "example.com-1A2B_abcdefgh!App", ""] {
+        assert_eq!(listed_id(id), id);
+    }
+    // So a new one marks Edge's icon, and a click on it finds the browser.
+    let mut alerts = Alerts::default();
+    alerts.update(Vec::new());
+    let app = listed_id("Microsoft.MicrosoftEdge.Stable_8wekyb3d8bbwe!App").to_lowercase();
+    alerts.update(vec![Toast { app, id: 1, time: 1 }]);
+    assert_eq!(alerts.indicator(&["MSEdge"]), Alert::Pending);
+    assert_eq!(opens("MSEdge", true), Some((r"shell:AppsFolder\MSEdge".into(), "")));
 }
 
 fn to_note(n: &UserNotification, id: u32, time: i64) -> Option<Note> {
